@@ -496,8 +496,11 @@ func runTask(session *structs.Chats, mp map[string]*any, cross []*any) (bool, []
 
 	toolCallID := fmt.Sprintf("call_%d_%d_%s", session.ID, session.CurrentMessageID, toolID)
 
+	// 工作区生效配置：shell、环境变量、运行用户都按项目 override 解析。
+	cfg := config.For(session.Root)
+
 	// get shell
-	shell := getShell(config.GlobalConfig.Agent.UseShell)
+	shell := getShell(cfg.Agent.UseShell)
 
 	// 构建命令环境
 	env := os.Environ()
@@ -510,7 +513,7 @@ func runTask(session *structs.Chats, mp map[string]*any, cross []*any) (bool, []
 	env = append(env, "DEBIAN_FRONTEND=noninteractive")
 
 	// 用户配置的终端环境变量
-	for k, v := range config.GlobalConfig.Agent.TerminalEnvs {
+	for k, v := range cfg.Agent.TerminalEnvs {
 		env = append(env, k+"="+v)
 	}
 
@@ -547,8 +550,8 @@ func runTask(session *structs.Chats, mp map[string]*any, cross []*any) (bool, []
 		SandboxSpecified: sandboxSpecified,
 		WritableDirs:     nonEmptyDirs(pythonenv.VenvDir()),
 		// 终端任务的运行用户/用户组（配置 Agent.User / Agent.UserGroup；无法切换时沙盒侧告警并回退当前用户）
-		User:             config.GlobalConfig.Agent.User,
-		UserGroup:        config.GlobalConfig.Agent.UserGroup,
+		User:             cfg.Agent.User,
+		UserGroup:        cfg.Agent.UserGroup,
 		RunID:            runID,
 		Workspace:        workspace,
 		InteractiveStdin: true,
@@ -817,7 +820,7 @@ func genOSInfo(session *structs.Chats) (string, error) {
 	}{
 		Workdir: session.Root + session.CurrentActivatePath,
 		SysOS:   runtime.GOOS + "(" + sysVer + ")",
-		Shell:   getShell(config.GlobalConfig.Agent.UseShell),
+		Shell:   getShell(config.For(session.Root).Agent.UseShell),
 		Arch:    runtime.GOARCH,
 	})
 	if err != nil {

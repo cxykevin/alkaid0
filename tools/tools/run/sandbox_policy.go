@@ -29,7 +29,7 @@ func sandboxDisabledByConfig(session *structs.Chats) bool {
 	if sandboxForceDisabled {
 		return true
 	}
-	if config.GlobalConfig != nil && config.GlobalConfig.Agent.DisableSandbox {
+	if session != nil && config.For(session.Root).Agent.DisableSandbox {
 		return true
 	}
 	if session != nil && session.EffectiveAgentConfig().DisableSandbox {

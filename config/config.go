@@ -109,6 +109,8 @@ func GlobalConfigForWrite() (cfg *structs.Config, commit func(), discard func())
 		done = true
 		GlobalConfig = clone
 		globalConfigMu.Unlock()
+		bumpConfigGeneration()
+		invalidateAllWorkspaces()
 	}
 	discard = func() {
 		if done {
@@ -127,10 +129,14 @@ func GlobalConfigSwap(cfg structs.Config) func() {
 	old := GlobalConfig
 	GlobalConfig = &cfg
 	globalConfigMu.Unlock()
+	bumpConfigGeneration()
+	invalidateAllWorkspaces()
 	return func() {
 		globalConfigMu.Lock()
 		GlobalConfig = old
 		globalConfigMu.Unlock()
+		bumpConfigGeneration()
+		invalidateAllWorkspaces()
 	}
 }
 
@@ -187,6 +193,8 @@ func Load() {
 	globalConfigMu.Lock()
 	GlobalConfig = &cfg
 	globalConfigMu.Unlock()
+	bumpConfigGeneration()
+	invalidateAllWorkspaces()
 
 	// 确定配置文件路径
 	if path := os.Getenv(envConfigName); path != "" {
@@ -259,6 +267,8 @@ func Load() {
 	globalConfigMu.Lock()
 	GlobalConfig = tempConfig
 	globalConfigMu.Unlock()
+	bumpConfigGeneration()
+	invalidateAllWorkspaces()
 
 	// 加载完成后检查密钥，为空则自动生成
 	ensureKey()

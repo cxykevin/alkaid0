@@ -170,8 +170,8 @@ func Startup() {
 	})
 
 	// 在线搜索结果总结注入
-	search.SetSummarizeFn(func(ctx context.Context, rawResult, query string, modelID int32) (string, error) {
-		modelConfig, err := build.GetModelConfig(modelID)
+	search.SetSummarizeFn(func(ctx context.Context, rawResult, query string, modelID int32, root string) (string, error) {
+		modelConfig, err := build.GetModelConfigFor(config.For(root), modelID)
 		if err != nil {
 			return "", fmt.Errorf("get model config: %w", err)
 		}
@@ -217,8 +217,8 @@ func Startup() {
 	})
 
 	// fetch 工具抓取内容总结注入（模型直接共用 SearchSummaryModel）
-	fetch.SetSummarizeFn(func(ctx context.Context, rawContent, summaryPrompt string, modelID int32) (string, error) {
-		modelConfig, err := build.GetModelConfig(modelID)
+	fetch.SetSummarizeFn(func(ctx context.Context, rawContent, summaryPrompt string, modelID int32, root string) (string, error) {
+		modelConfig, err := build.GetModelConfigFor(config.For(root), modelID)
 		if err != nil {
 			return "", fmt.Errorf("get model config: %w", err)
 		}

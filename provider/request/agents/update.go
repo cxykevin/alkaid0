@@ -3,6 +3,7 @@ package agents
 import (
 	"errors"
 
+	"github.com/cxykevin/alkaid0/config"
 	agentconfig "github.com/cxykevin/alkaid0/provider/request/agents/config"
 	"github.com/cxykevin/alkaid0/storage/structs"
 )
@@ -14,7 +15,7 @@ func UpdateAgent(session *structs.Chats, agentCode string, agentID string, path 
 		return err
 	}
 	// 校验 agentID 可解析，避免把子代理更新为不可加载的 tag 导致会话无法打开
-	if _, ok := agentconfig.GetAgentConfig(agentID); !ok {
+	if _, ok := agentconfig.GetAgentConfigFor(config.For(session.Root), agentID); !ok {
 		return errors.New("agent id not found")
 	}
 

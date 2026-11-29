@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/cxykevin/alkaid0/config"
 	cfgStruct "github.com/cxykevin/alkaid0/config/structs"
 	agentconfig "github.com/cxykevin/alkaid0/provider/request/agents/config"
 	"github.com/cxykevin/alkaid0/storage/structs"
@@ -31,11 +32,16 @@ type RoleOption struct {
 // 空 tag 表示"无角色"（返回零值配置与 nil error）；tag 不存在或指向 Internal 代理
 // 时返回具体错误，由调用方决定拒绝请求还是仅记录日志。
 func ResolveRole(tag string) (cfgStruct.AgentConfig, error) {
+	return ResolveRoleFor("", tag)
+}
+
+// ResolveRoleFor 解析指定工作区的会话 role tag。
+func ResolveRoleFor(root string, tag string) (cfgStruct.AgentConfig, error) {
 	tag = strings.TrimSpace(tag)
 	if tag == "" {
 		return cfgStruct.AgentConfig{}, nil
 	}
-	cfg, ok := agentconfig.GetAgentConfig(tag)
+	cfg, ok := agentconfig.GetAgentConfigFor(config.For(root), tag)
 	if !ok {
 		return cfgStruct.AgentConfig{}, fmt.Errorf("role %q not found", tag)
 	}
@@ -51,18 +57,24 @@ func ResolveRole(tag string) (cfgStruct.AgentConfig, error) {
 // builtin 覆盖用户配置，而实际生效的是用户配置优先，直接遍历 map 会让列表里的
 // 展示名/描述与实际使用的配置不一致。
 func RoleOptions() []RoleOption {
-	cfgMap := agentconfig.GetAgentConfigMap()
+	return RoleOptionsFor("")
+}
+
+// RoleOptionsFor 返回指定工作区可用于会话 role 的 tag 列表。
+func RoleOptionsFor(root string) []RoleOption {
+	cfg := config.For(root)
+	cfgMap := agentconfig.GetAgentConfigMapFor(cfg)
 	options := make([]RoleOption, 0, len(cfgMap))
 	for name := range cfgMap {
-		cfg, ok := agentconfig.GetAgentConfig(name)
-		if !ok || cfg.Internal {
+		agentCfg, ok := agentconfig.GetAgentConfigFor(cfg, name)
+		if !ok || agentCfg.Internal {
 			continue
 		}
 		options = append(options, RoleOption{
 			Name:        name,
-			DisplayName: cfg.AgentName,
-			Description: cfg.AgentDescription,
-			ModelID:     cfg.AgentModel,
+			DisplayName: agentCfg.AgentName,
+			Description: agentCfg.AgentDescription,
+			ModelID:     agentCfg.AgentModel,
 		})
 	}
 	slices.SortFunc(options, func(a, b RoleOption) int {
@@ -85,7 +97,7 @@ func LoadRole(session *structs.Chats) {
 	if session == nil {
 		return
 	}
-	cfg, err := ResolveRole(session.Role)
+	cfg, err := ResolveRoleFor(session.Root, session.Role)
 	if err != nil {
 		logger.Warn("session %d: %v (falling back to default agent)", session.ID, err)
 		session.RoleConfig = cfgStruct.AgentConfig{}

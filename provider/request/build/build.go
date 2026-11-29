@@ -28,6 +28,9 @@ func Build(db *gorm.DB, session *storageStructs.Chats) (*reqStruct.ChatCompletio
 	// trace 内容块按末尾落位回写注入锚点/旧端存档时会因 session.DB == nil 静默跳过，
 	// 表现为块每轮都重新前移到末尾（前缀缓存白丢一轮）。RequestBody 也有同样的兜底。
 	chatLine.DB = db
+	// Root 是 live session 的运行时字段，不落库；请求体必须带上它才能解析
+	// 项目级 override（config.For(session.Root)）。
+	chatLine.Root = session.Root
 	// 内部代理（goal-check）不写 chats.now_agent，运行时状态只在 session.NowAgent。
 	// 消息回放、模板选择与缓存键都必须使用当前激活实例，否则内部代理会拿到主 agent
 	// 的消息历史、看不到自己的校验 prompt。

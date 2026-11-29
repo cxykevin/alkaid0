@@ -24,9 +24,17 @@ func init() {
 	}
 }
 
-// GetAgentConfig 获取agent信息
+// GetAgentConfig 获取全局 agent 配置。
 func GetAgentConfig(agentID string) (structs.AgentConfig, bool) {
-	val, ok := config.GlobalConfig.Agent.Agents[agentID]
+	return GetAgentConfigFor(config.GlobalConfigSafe(), agentID)
+}
+
+// GetAgentConfigFor 获取指定配置快照中的 agent 配置。
+func GetAgentConfigFor(cfg *structs.Config, agentID string) (structs.AgentConfig, bool) {
+	if cfg == nil {
+		cfg = config.GlobalConfigSafe()
+	}
+	val, ok := cfg.Agent.Agents[agentID]
 	if !ok {
 		val, ok = builtins[agentID]
 		return val, ok
@@ -34,13 +42,20 @@ func GetAgentConfig(agentID string) (structs.AgentConfig, bool) {
 	return val, ok
 }
 
-// GetAgentConfigMap 获取agent信息
+// GetAgentConfigMap 获取全局 agent 配置表。
 func GetAgentConfigMap() map[string]structs.AgentConfig {
-	if config.GlobalConfig.Agent.IgnoreBuiltinAgents {
-		return config.GlobalConfig.Agent.Agents
+	return GetAgentConfigMapFor(config.GlobalConfigSafe())
+}
+
+// GetAgentConfigMapFor 获取指定配置快照中的 agent 配置表。
+func GetAgentConfigMapFor(cfg *structs.Config) map[string]structs.AgentConfig {
+	if cfg == nil {
+		cfg = config.GlobalConfigSafe()
 	}
-	// 合并map
-	return mergeMap(config.GlobalConfig.Agent.Agents, builtins)
+	if cfg.Agent.IgnoreBuiltinAgents {
+		return cfg.Agent.Agents
+	}
+	return mergeMap(cfg.Agent.Agents, builtins)
 }
 
 func mergeMap(a, b map[string]structs.AgentConfig) map[string]structs.AgentConfig {

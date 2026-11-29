@@ -398,8 +398,8 @@ func matchDoubleStar(pattern, path string) bool {
 // ---------------------------------------------------------------------------
 
 // getWhitelistExts 从 LSP 配置中获取白名单扩展名集
-func getWhitelistExts() map[string]bool {
-	exts := lsp.SupportedExtensions()
+func getWhitelistExts(workdir string) map[string]bool {
+	exts := lsp.SupportedExtensionsFor(workdir)
 	m := make(map[string]bool, len(exts))
 	for _, ext := range exts {
 		m[ext] = true
@@ -713,7 +713,7 @@ func RunIndex(ctx context.Context, cwd string, broadcastFn func(IndexStatus)) er
 	}
 	broadcastFn = throttledBroadcast(broadcastFn)
 
-	whitelist := getWhitelistExts()
+	whitelist := getWhitelistExts(cwd)
 	if len(whitelist) == 0 {
 		return fmt.Errorf("no supported extensions found (LSP not configured)")
 	}

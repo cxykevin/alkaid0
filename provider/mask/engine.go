@@ -89,13 +89,19 @@ type Engine struct {
 	updateArgs map[string]any
 }
 
-// NewEngine 创建引擎。功能未启用 / db 为 nil / 映射表不存在时返回 nil（调用方零行为变化）。
+// NewEngine 创建引擎（全局配置包装，兼容无 workspace 的调用方）。
 func NewEngine(db *gorm.DB) *Engine {
-	if db == nil {
+	return NewEngineFor(db, config.GlobalConfigSafe())
+}
+
+// NewEngineFor 使用指定工作区的生效配置创建引擎。
+// 功能未启用 / db 为 nil / 映射表不存在时返回 nil（调用方零行为变化）。
+func NewEngineFor(db *gorm.DB, cfg *configStructs.Config) *Engine {
+	if db == nil || cfg == nil {
 		return nil
 	}
-	cfg := config.GlobalConfigSafe().DataMask
-	if !cfg.Enable {
+	maskCfg := cfg.DataMask
+	if !maskCfg.Enable {
 		return nil
 	}
 	if !db.Migrator().HasTable(&storageStructs.KeyMapping{}) {
@@ -104,7 +110,7 @@ func NewEngine(db *gorm.DB) *Engine {
 	}
 	e := &Engine{
 		db:         db,
-		cfg:        cfg,
+		cfg:        maskCfg,
 		origToMask: make(map[KeyRef]string),
 		maskToOrig: make(map[string]string),
 		origID:     make(map[KeyRef]uint64),

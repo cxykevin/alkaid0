@@ -13,8 +13,14 @@ import (
 
 // ---- Request/Response types ----
 
-// ConfigGetRequest 获取配置的请求（无需参数）
-type ConfigGetRequest struct{}
+// ConfigGetRequest 获取配置的请求。
+//
+// Project=true 时读取指定会话工作区的项目配置（全局配置 + override），
+// 此时必须提供已绑定到当前连接的 SessionID。
+type ConfigGetRequest struct {
+	Project   bool   `json:"project,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+}
 
 // ConfigGetResponse 获取配置的响应
 //
@@ -26,12 +32,26 @@ type ConfigGetRequest struct{}
 // 用 json.RawMessage 承载快照，线上报文格式完全不变（仍为 {"config":{...}}）。
 type ConfigGetResponse struct {
 	Config json.RawMessage `json:"config"`
+	// Project 仅在 project=true 时返回：该工作区的 override 状态与原始内容。
+	Project *ProjectConfigView `json:"project,omitempty"`
+}
+
+// ProjectConfigView 项目级配置视图。
+type ProjectConfigView struct {
+	Path     string          `json:"path"`
+	Override json.RawMessage `json:"override"`
+	Applied  bool            `json:"applied"`
+	Error    string          `json:"error,omitempty"`
 }
 
 // ConfigSetRequest 设置配置的请求
 // Config 字段接受部分配置，未指定的字段保持现有值不变
 type ConfigSetRequest struct {
 	Config json.RawMessage `json:"config"`
+	// Project=true 时写入指定会话工作区的 .alkaid0/override.json；
+	// 此时必须提供已绑定到当前连接的 SessionID。
+	Project   bool   `json:"project,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
 }
 
 // ConfigSetResponse 设置配置的响应
@@ -42,20 +62,70 @@ type ConfigSetResponse struct{}
 
 // ---- Handler functions ----
 
-// ConfigGet 返回完整的当前配置（读锁内序列化的快照）
-func ConfigGet(_ ConfigGetRequest, _ func(string, any, *string) error, _ uint64) (ConfigGetResponse, error) {
-	snapshot, err := config.SnapshotJSON()
-	if err != nil {
-		return ConfigGetResponse{}, fmt.Errorf("failed to serialize config: %w", err)
+// ConfigGet 返回完整的当前配置（读锁内序列化的快照）。
+//
+// project=false（默认）：返回全局配置，行为与历史版本完全一致。
+// project=true：返回指定会话工作区的生效配置（全局 + override），并附带原始
+// override 内容与状态。
+func ConfigGet(req ConfigGetRequest, _ func(string, any, *string) error, connID uint64) (ConfigGetResponse, error) {
+	if !req.Project {
+		snapshot, err := config.SnapshotJSON()
+		if err != nil {
+			return ConfigGetResponse{}, fmt.Errorf("failed to serialize config: %w", err)
+		}
+		return ConfigGetResponse{Config: snapshot}, nil
 	}
-	return ConfigGetResponse{Config: snapshot}, nil
+
+	cwd, err := projectWorkspaceForConn(req.SessionID, connID)
+	if err != nil {
+		return ConfigGetResponse{}, err
+	}
+	effective := config.For(cwd)
+	snapshot, err := json.Marshal(effective)
+	if err != nil {
+		return ConfigGetResponse{}, fmt.Errorf("failed to serialize project config: %w", err)
+	}
+	status := config.OverrideStatusFor(cwd)
+	raw, found, overrideErr := config.ReadOverride(cwd)
+	if !found || len(raw) == 0 {
+		raw = json.RawMessage("{}")
+	}
+	view := &ProjectConfigView{
+		Path:     config.OverridePath(cwd),
+		Override: raw,
+		Applied:  status.Applied,
+		Error:    status.Error,
+	}
+	if overrideErr != nil {
+		view.Error = overrideErr.Error()
+	}
+	return ConfigGetResponse{Config: snapshot, Project: view}, nil
+}
+
+// projectWorkspaceForConn 解析并鉴权 project=true 请求的目标工作区。
+//
+// 只接受当前连接通过 session/new 或 session/resume 绑定过的会话，避免任何
+// 连接凭一个字符串读写其他会话所在的项目配置。
+func projectWorkspaceForConn(sessionID string, connID uint64) (string, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return "", fmt.Errorf("sessionId is required when project=true")
+	}
+	cwd, chatID, err := resolveSessionTarget(sessionID)
+	if err != nil {
+		return "", fmt.Errorf("invalid sessionId: %v", err)
+	}
+	canonical := cwd2SessionID(cwd, chatID)
+	if !sessionBoundToConn(connID, canonical) {
+		return "", fmt.Errorf("session %s is not bound to this connection", canonical)
+	}
+	return cwd, nil
 }
 
 // ConfigSet 写入配置并自动重载
 // 接受完整的或部分的配置 JSON，通过 json.Unmarshal 合并到现有配置中
 // 只有请求中显式指定的字段会被更新，未指定的字段保持现有值
 // 保存后自动触发所有注册的重载钩子（配置广播推送等）
-func ConfigSet(req ConfigSetRequest, _ func(string, any, *string) error, _ uint64) (ConfigSetResponse, error) {
+func ConfigSet(req ConfigSetRequest, _ func(string, any, *string) error, connID uint64) (ConfigSetResponse, error) {
 	if req.Config == nil {
 		return ConfigSetResponse{}, fmt.Errorf("config is required")
 	}
@@ -63,6 +133,23 @@ func ConfigSet(req ConfigSetRequest, _ func(string, any, *string) error, _ uint6
 	// 校验为合法 JSON
 	if !json.Valid(req.Config) {
 		return ConfigSetResponse{}, fmt.Errorf("invalid JSON config")
+	}
+
+	// project=true：只写当前绑定会话工作区的 .alkaid0/override.json，
+	// 不触碰全局配置，也不触发全局 reload hooks。
+	if req.Project {
+		cwd, err := projectWorkspaceForConn(req.SessionID, connID)
+		if err != nil {
+			return ConfigSetResponse{}, err
+		}
+		var patch map[string]any
+		if err := json.Unmarshal(req.Config, &patch); err != nil || patch == nil {
+			return ConfigSetResponse{}, fmt.Errorf("config patch must be a JSON object")
+		}
+		if err := config.ApplyOverridePatch(cwd, req.Config); err != nil {
+			return ConfigSetResponse{}, fmt.Errorf("failed to write project override: %w", err)
+		}
+		return ConfigSetResponse{}, nil
 	}
 
 	// 合并到 GlobalConfig（真正的局部更新：仅 patch 中显式出现的字段被覆盖，

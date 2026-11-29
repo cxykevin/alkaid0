@@ -98,12 +98,17 @@ func InitChat(db *gorm.DB, chat *structs.Chats) (*structs.Chats, error) {
 	return chat, nil
 }
 
-// GetModelName 获取模型名称
+// GetModelName 获取模型名称（全局配置包装）。
 func GetModelName(modelID uint32, defaultName string) string {
+	return GetModelNameFor("", modelID, defaultName)
+}
+
+// GetModelNameFor 按工作区生效配置获取模型名称。
+func GetModelNameFor(root string, modelID uint32, defaultName string) string {
 	if modelID == 0 {
 		return defaultName
 	}
-	if modelInfo, ok := config.GlobalConfig.Model.Models[int32(modelID)]; ok {
+	if modelInfo, ok := config.For(root).Model.Models[int32(modelID)]; ok {
 		return modelInfo.ModelName
 	}
 	return defaultName
@@ -244,9 +249,14 @@ type ModelList struct {
 	Config cfgStructs.ModelConfig
 }
 
-// GetModels 获取所有可见模型（跳过 Hide 的模型）
+// GetModels 获取所有可见模型（全局配置包装）。
 func GetModels() []ModelList {
-	models := config.GlobalConfig.Model.Models
+	return GetModelsFor("")
+}
+
+// GetModelsFor 按工作区生效配置获取所有可见模型（跳过 Hide 的模型）。
+func GetModelsFor(root string) []ModelList {
+	models := config.For(root).Model.Models
 	modelsObj := make([]ModelList, 0, len(models))
 	for id, model := range models {
 		if model.Hide {
@@ -260,9 +270,14 @@ func GetModels() []ModelList {
 	return modelsObj
 }
 
-// GetModelInfo 获取模型信息
+// GetModelInfo 获取模型信息（全局配置包装）。
 func GetModelInfo(modelID int32) (cfgStructs.ModelConfig, error) {
-	modelInfo, ok := config.GlobalConfig.Model.Models[modelID]
+	return GetModelInfoFor("", modelID)
+}
+
+// GetModelInfoFor 按工作区生效配置获取模型信息。
+func GetModelInfoFor(root string, modelID int32) (cfgStructs.ModelConfig, error) {
+	modelInfo, ok := config.For(root).Model.Models[modelID]
 	if !ok {
 		return cfgStructs.ModelConfig{}, fmt.Errorf("model %d not found", modelID)
 	}
@@ -296,9 +311,14 @@ type AgentTagsList struct {
 	Agent cfgStructs.AgentConfig
 }
 
-// GetAgentTags 获取代理标签列表
+// GetAgentTags 获取代理标签列表（全局配置包装）。
 func GetAgentTags() []AgentTagsList {
-	agents := config.GlobalConfig.Agent.Agents
+	return GetAgentTagsFor("")
+}
+
+// GetAgentTagsFor 按工作区生效配置获取代理标签列表。
+func GetAgentTagsFor(root string) []AgentTagsList {
+	agents := config.For(root).Agent.Agents
 	agentsObj := make([]AgentTagsList, len(agents))
 	idx := 0
 	for i, agent := range agents {

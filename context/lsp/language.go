@@ -113,11 +113,16 @@ func extFromPath(filePath string) string {
 	return ext
 }
 
-// resolveLanguageServer 解析文件扩展名对应的语言服务器配置
-// 优先使用用户配置，否则使用内置默认值
+// resolveLanguageServer 解析文件扩展名对应的语言服务器配置（全局配置包装）。
 func resolveLanguageServer(ext string) (LanguageServerConfig, error) {
+	return resolveLanguageServerFor("", ext)
+}
+
+// resolveLanguageServerFor 按指定工作区的生效配置解析语言服务器配置。
+// 优先使用用户配置，否则使用内置默认值。
+func resolveLanguageServerFor(workdir, ext string) (LanguageServerConfig, error) {
 	// 尝试用户配置覆盖
-	cfg := config.GlobalConfigSafe()
+	cfg := config.For(workdir)
 	if cfg.Context.LSP.LanguageServers != nil {
 		if userCfg, ok := cfg.Context.LSP.LanguageServers[ext]; ok {
 			return LanguageServerConfig{
@@ -150,9 +155,14 @@ func languageKey(workdir, language string) string {
 	return workdir + "|" + language
 }
 
-// SupportedExtensions 返回所有支持的扩展名列表（用户配置 + 内置默认值 + 已知无LSP的扩展名）
+// SupportedExtensions 返回所有支持的扩展名列表（全局配置包装）。
 func SupportedExtensions() []string {
-	cfg := config.GlobalConfigSafe()
+	return SupportedExtensionsFor("")
+}
+
+// SupportedExtensionsFor 按指定工作区的生效配置返回所有支持的扩展名列表。
+func SupportedExtensionsFor(workdir string) []string {
+	cfg := config.For(workdir)
 	seen := make(map[string]bool)
 
 	// 收集用户配置中自定义的扩展名

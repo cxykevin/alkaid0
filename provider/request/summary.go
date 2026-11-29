@@ -23,8 +23,13 @@ const SummaryTimeout = 120 * time.Second
 
 // Summary 获取总结
 func Summary(ctx context.Context, db *gorm.DB, chatID uint32, agentID string) (string, error) {
+	return SummaryFor(ctx, db, chatID, agentID, "")
+}
+
+// SummaryFor 获取总结（指定工作区）。
+func SummaryFor(ctx context.Context, db *gorm.DB, chatID uint32, agentID string, root string) (string, error) {
 	logger.Info("starting summary for chatID=%d, agentID=%s", chatID, agentID)
-	msgID, obj, err := build.Summary(chatID, agentID, db)
+	msgID, obj, err := build.SummaryFor(chatID, agentID, root, db)
 	if err != nil {
 		return "", err
 	}
@@ -34,14 +39,15 @@ func Summary(ctx context.Context, db *gorm.DB, chatID uint32, agentID string) (s
 	ctxn, cancel := context.WithTimeout(ctx, SummaryTimeout)
 	defer cancel()
 
-	modelConfig, err := build.GetModelConfig(config.GlobalConfig.Agent.SummaryModel)
+	cfg := config.For(root)
+	modelConfig, err := build.GetModelConfigFor(cfg, cfg.Agent.SummaryModel)
 	if err != nil {
 		return "", err
 	}
 
 	// 获取模型信息
 	resp := strings.Builder{}
-	err = SimpleOpenAIRequest(ctxn, modelConfig.ProviderURL, modelConfig.ProviderKey, modelConfig.ModelID, *obj, mask.NewEngine(db), func(ret structs.ChatCompletionResponse) error {
+	err = SimpleOpenAIRequest(ctxn, modelConfig.ProviderURL, modelConfig.ProviderKey, modelConfig.ModelID, *obj, mask.NewEngineFor(db, cfg), func(ret structs.ChatCompletionResponse) error {
 		if len(ret.Choices) == 0 {
 			return nil
 		}
@@ -81,7 +87,7 @@ func SummarySession(ctx context.Context, session *storageStructs.Chats) (string,
 	db := session.DB
 	chatID := session.ID
 	agentID := session.CurrentAgentID
-	resp, err := Summary(ctx, db, chatID, agentID)
+	resp, err := SummaryFor(ctx, db, chatID, agentID, session.Root)
 	if err == nil {
 		trace.InvalidateTraceCache(session)
 		tree.InvalidateTreeCache(session)

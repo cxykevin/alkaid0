@@ -42,7 +42,7 @@ func maybeEvictKeyMappings(cwd string, db *gorm.DB) {
 	if db == nil {
 		return
 	}
-	cfg := config.GlobalConfigSafe().DataMask
+	cfg := config.For(cwd).DataMask
 	if !cfg.Enable || !cfg.KeyMappingEvictEnable {
 		return
 	}
@@ -50,7 +50,7 @@ func maybeEvictKeyMappings(cwd string, db *gorm.DB) {
 		// 有回合在跑：映射正被使用，推迟到下一次会话加载。
 		return
 	}
-	policy := mask.EvictPolicyFromConfig()
+	policy := mask.EvictPolicyFromConfigFor(config.For(cwd))
 	interval := keyMappingEvictInterval(policy.IdleHours)
 
 	keyMappingEvictMu.Lock()
@@ -105,7 +105,7 @@ func maskCleanCommand(obj *sessionObj, arg string) (string, error) {
 	if obj == nil || obj.session == nil {
 		return "", fmt.Errorf("session not found")
 	}
-	policy := mask.EvictPolicyFromConfig()
+	policy := mask.EvictPolicyFromConfigFor(config.For(obj.session.Root))
 	policy.Enable = true
 	switch strings.TrimSpace(arg) {
 	case "":

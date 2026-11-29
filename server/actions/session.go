@@ -288,14 +288,14 @@ func firstVisibleModel(cfg map[int32]cfgStructs.ModelConfig) (int32, cfgStructs.
 //   - 否则回退到可见的默认模型；
 //   - 默认模型被 Hide/不存在时回退到键最小的可见模型；
 //   - 全部不可见或为空时返回 0。
-func resolveNewSessionModel(lastModelID uint32) uint32 {
-	cfg := config.GlobalConfig.Model.Models
+func resolveNewSessionModel(root string, lastModelID uint32) uint32 {
+	cfg := config.For(root).Model.Models
 	if lastModelID != 0 {
 		if mc, ok := cfg[int32(lastModelID)]; ok && !mc.Hide {
 			return lastModelID
 		}
 	}
-	defaultID := uint32(config.GlobalConfig.Model.DefaultModelID)
+	defaultID := uint32(config.For(root).Model.DefaultModelID)
 	if mc, ok := cfg[int32(defaultID)]; ok && !mc.Hide {
 		return defaultID
 	}
@@ -305,9 +305,9 @@ func resolveNewSessionModel(lastModelID uint32) uint32 {
 	return 0
 }
 
-func getDefaultModel() string {
-	cfg := config.GlobalConfig.Model.Models
-	defaultID := config.GlobalConfig.Model.DefaultModelID
+func getDefaultModel(root string) string {
+	cfg := config.For(root).Model.Models
+	defaultID := config.For(root).Model.DefaultModelID
 	// 默认模型被 Hide 时回退到第一个可见模型
 	if obj, ok := cfg[defaultID]; ok && !obj.Hide {
 		return fmt.Sprintf("%d/%s", defaultID, obj.ModelID)
@@ -328,8 +328,8 @@ func getDefaultModel() string {
 // 含 role（会话角色/agent tag）与 thought_level 选项）。
 // currentModelID 应传 EffectiveModelID：role 覆盖模型时下拉展示的是实际生效的模型。
 // role 传会话当前角色 tag（空串 = 默认主 agent）。
-func buildConfigOptions(currentModelID uint32, role string, reasoningEffort string) []ConfigOption {
-	cfg := config.GlobalConfig.Model.Models
+func buildConfigOptions(root string, currentModelID uint32, role string, reasoningEffort string) []ConfigOption {
+	cfg := config.For(root).Model.Models
 	options := make([]ConfigOptionValue, 0, len(cfg))
 
 	for i, model := range cfg {
@@ -362,13 +362,13 @@ func buildConfigOptions(currentModelID uint32, role string, reasoningEffort stri
 	}
 
 	// 会话角色（agent tag）选项：空值 = 默认主 agent（Internal 代理不可选）。
-	roleOptions := make([]ConfigOptionValue, 0, len(agents.RoleOptions())+1)
+	roleOptions := make([]ConfigOptionValue, 0, len(agents.RoleOptionsFor(root))+1)
 	roleOptions = append(roleOptions, ConfigOptionValue{
 		Value:       "",
 		Name:        "Default",
 		Description: "Default main agent",
 	})
-	for _, ro := range agents.RoleOptions() {
+	for _, ro := range agents.RoleOptionsFor(root) {
 		name := ro.DisplayName
 		if name == "" {
 			name = ro.Name
@@ -2247,8 +2247,8 @@ func SessionNew(req SessionNewRequest, call func(string, any, *string) error, co
 
 	// 获取当前模型ID（新会话使用默认模型）。
 	// 若 LastModelID / 默认模型被 Hide 或不存在，回退到第一个可见模型，避免选中隐藏模型。
-	currentModelID := resolveNewSessionModel(sess.LastModelID)
-	getDefaultModel()
+	currentModelID := resolveNewSessionModel(req.Cwd, sess.LastModelID)
+	getDefaultModel(req.Cwd)
 
 	// 手动切换一遍模型，确保新会话的模型被正确初始化
 	err = funcs.SelectModel(sess, int32(currentModelID))
@@ -2268,7 +2268,7 @@ func SessionNew(req SessionNewRequest, call func(string, any, *string) error, co
 	return SessionNewResponse{
 		SessionID: sessionID,
 		// role 覆盖模型时展示实际生效的模型，避免下拉与真实请求不一致。
-		ConfigOptions: buildConfigOptions(sess.EffectiveModelID(), sess.Role, sess.ReasoningEffort),
+		ConfigOptions: buildConfigOptions(sess.Root, sess.EffectiveModelID(), sess.Role, sess.ReasoningEffort),
 	}, nil
 }
 
@@ -2717,7 +2717,7 @@ func SessionResume(req SessionResumeRequest, call func(string, any, *string) err
 		logger.Warn("failed to broadcast session update: %v", err)
 	}
 
-	configOptions := buildConfigOptions(modelID, sess.Role, sess.ReasoningEffort)
+	configOptions := buildConfigOptions(sess.Root, modelID, sess.Role, sess.ReasoningEffort)
 	err = broadcastSessionUpdate(req.SessionID, SessionUpdate{
 		SessionID: req.SessionID,
 		Update: SessionUpdateUpdate{
@@ -2773,7 +2773,7 @@ func currentTokenLimit(sess *structs.Chats) uint64 {
 		return 8192
 	}
 	modelID := sess.EffectiveModelID()
-	if cfg, ok := config.GlobalConfig.Model.Models[int32(modelID)]; ok {
+	if cfg, ok := config.For(sess.Root).Model.Models[int32(modelID)]; ok {
 		return uint64(cfg.TokenLimit)
 	}
 	return 8192
@@ -2844,7 +2844,7 @@ func SessionSetConfigOption(req SessionSetConfigOptionRequest, call func(string,
 		}
 
 		// 验证模型是否存在且未被隐藏
-		cfg := config.GlobalConfig.Model.Models
+		cfg := config.For(sess.Root).Model.Models
 		if mc, ok := cfg[int32(modelIdx)]; !ok || mc.Hide {
 			return SessionSetConfigOptionResponse{}, fmt.Errorf("model not found: %s", req.Value)
 		}
@@ -2880,7 +2880,7 @@ func SessionSetConfigOption(req SessionSetConfigOptionRequest, call func(string,
 	}
 
 	// 生成更新后的配置选项列表：model 展示实际生效值（role 可能覆盖模型）。
-	configOptions := buildConfigOptions(sess.EffectiveModelID(), sess.Role, sess.ReasoningEffort)
+	configOptions := buildConfigOptions(sess.Root, sess.EffectiveModelID(), sess.Role, sess.ReasoningEffort)
 
 	// 广播配置更新到所有连接到该会话的客户端
 	err = broadcastSessionUpdate(req.SessionID, SessionUpdate{
@@ -3058,7 +3058,7 @@ func SessionList(req SessionListRequest, call func(string, any, *string) error, 
 	// 客户端展示脱敏：会话标题由模型根据对话生成，可能带有敏感内容。
 	// 列表 RPC 不经过 session/update，需要在这里单独处理。
 	var titleMasker *mask.ClientMasker
-	if cfg := config.GlobalConfigSafe().DataMask; cfg.Enable && cfg.MaskClientMessages {
+	if cfg := config.For(req.Cwd).DataMask; cfg.Enable && cfg.MaskClientMessages {
 		titleMasker = mask.NewClientMasker(db)
 		if titleMasker != nil {
 			titleMasker.SetConfig(cfg)
@@ -3282,7 +3282,7 @@ func SubAgentList(req SubAgentListRequest, call func(string, any, *string) error
 	if err != nil {
 		return SubAgentListResponse{}, fmt.Errorf("failed to get agents: %v", err)
 	}
-	tags := funcs.GetAgentTags()
+	tags := funcs.GetAgentTagsFor(sess.Root)
 
 	return SubAgentListResponse{
 		Subagents: u.MapFilter(agents, func(v structs.SubAgents) (AgentsInfo, bool) {

@@ -40,7 +40,7 @@ const (
 // sessionPath 同时作为命令的工作目录（目录不存在时沿用当前进程目录）。
 // 单条命令失败只记录日志，不会中断后续命令，也不影响调用方的会话流程。
 func Run(event Event, sessionID uint32, sessionPath string) {
-	cmds := commands(event)
+	cmds := commands(event, sessionPath)
 	if len(cmds) == 0 {
 		return
 	}
@@ -59,9 +59,9 @@ func Run(event Event, sessionID uint32, sessionPath string) {
 }
 
 // commands 返回当前配置里 event 对应的命令列表。
-// 每次调用都读取最新的 config.GlobalConfig，因此 /reload 后立即生效。
-func commands(event Event) []string {
-	cfg := config.GlobalConfig.Hooks
+// 每次调用都读取最新的项目生效配置，因此 /reload 或 override 变化后立即生效。
+func commands(event Event, sessionPath string) []string {
+	cfg := config.For(sessionPath).Hooks
 	switch event {
 	case EventCronjobWakeup:
 		return cfg.OnCronjobWakeup
@@ -79,7 +79,7 @@ func commands(event Event) []string {
 // shell 与 run 工具（AI 的命令执行）完全一致：Agent.UseShell 未配置时按平台默认，
 // 参数约定也相同（powershell -NoProfile -Command / cmd /C / 其它 -c）。
 func runOne(event Event, index int, cmdline, sessionID, sessionPath string) error {
-	shell := shellutil.Default(config.GlobalConfig.Agent.UseShell)
+	shell := shellutil.Default(config.For(sessionPath).Agent.UseShell)
 	cmd := exec.Command(shell, shellutil.Args(shell, cmdline)...)
 	if sessionPath != "" {
 		if st, err := os.Stat(sessionPath); err == nil && st.IsDir() {
@@ -89,7 +89,7 @@ func runOne(event Event, index int, cmdline, sessionID, sessionPath string) erro
 	// 环境变量：进程环境 + 配置的 Agent.TerminalEnvs（与终端任务一致），
 	// 但不像 run 工具那样注入 SANDBOX 等终端专用变量。
 	env := os.Environ()
-	for k, v := range config.GlobalConfig.Agent.TerminalEnvs {
+	for k, v := range config.For(sessionPath).Agent.TerminalEnvs {
 		env = append(env, k+"="+v)
 	}
 	// 会话信息最后写入：exec 对重复键保留最后一个，避免被 TerminalEnvs 覆盖。

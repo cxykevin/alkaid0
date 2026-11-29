@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/cxykevin/alkaid0/config"
+	configStructs "github.com/cxykevin/alkaid0/config/structs"
 	storageStructs "github.com/cxykevin/alkaid0/storage/structs"
 	"gorm.io/gorm"
 )
@@ -58,14 +59,22 @@ func (p EvictPolicy) normalized() EvictPolicy {
 	return p
 }
 
-// EvictPolicyFromConfig 用当前配置构造淘汰策略。
+// EvictPolicyFromConfig 用全局配置构造淘汰策略（兼容无 workspace 的调用方）。
 func EvictPolicyFromConfig() EvictPolicy {
-	cfg := config.GlobalConfigSafe().DataMask
+	return EvictPolicyFromConfigFor(config.GlobalConfigSafe())
+}
+
+// EvictPolicyFromConfigFor 用指定工作区的生效配置构造淘汰策略。
+func EvictPolicyFromConfigFor(cfg *configStructs.Config) EvictPolicy {
+	if cfg == nil {
+		cfg = config.GlobalConfigSafe()
+	}
+	dm := cfg.DataMask
 	return EvictPolicy{
-		Enable:    cfg.KeyMappingEvictEnable,
-		IdleHours: cfg.KeyMappingIdleHours,
-		MaxRows:   cfg.KeyMappingMaxRows,
-		Batch:     cfg.KeyMappingEvictBatch,
+		Enable:    dm.KeyMappingEvictEnable,
+		IdleHours: dm.KeyMappingIdleHours,
+		MaxRows:   dm.KeyMappingMaxRows,
+		Batch:     dm.KeyMappingEvictBatch,
 	}.normalized()
 }
 

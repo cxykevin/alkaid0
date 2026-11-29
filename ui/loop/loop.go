@@ -354,7 +354,7 @@ func (p *Object) Start(ctx context.Context) {
 					if usage.TotalTokens != 0 {
 						// get modelID
 						modelID := session.EffectiveModelID()
-						modelCfg, ok := config.GlobalConfig.Model.Models[int32(modelID)]
+						modelCfg, ok := config.For(session.Root).Model.Models[int32(modelID)]
 						if ok {
 							if modelCfg.CompressSize != 0 && usage.TotalTokens >= modelCfg.CompressSize {
 								needCompress = true
@@ -532,9 +532,10 @@ func (p *Object) Start(ctx context.Context) {
 
 			loopCount++
 			// goal 会话不受 MaxCallCount 限制：goal-check 可能无限打回，主 agent 需要持续工作。
-			if strings.TrimSpace(session.Goal) == "" && loopCount >= int(config.GlobalConfig.Agent.MaxCallCount) {
+			maxCallCount := config.For(session.Root).Agent.MaxCallCount
+			if strings.TrimSpace(session.Goal) == "" && loopCount >= int(maxCallCount) {
 				call(AIResponse{
-					Error:      fmt.Errorf("loop count exceeded %d", config.GlobalConfig.Agent.MaxCallCount),
+					Error:      fmt.Errorf("loop count exceeded %d", maxCallCount),
 					StopReason: StopReasonError,
 				})
 				break
@@ -932,7 +933,7 @@ func (p *Object) ChatWithID(msg string, msgID uint64, refers []any) error {
 // ChangeModel 切换当前会话使用的 AI 模型。
 // 先验证模型 ID 有效性，再更新会话记录中的模型选择。
 func (p *Object) ChangeModel(modelID int) error {
-	_, err := funcs.GetModelInfo(int32(modelID))
+	_, err := funcs.GetModelInfoFor(p.session.Root, int32(modelID))
 	if err != nil {
 		return fmt.Errorf("change model error: %v", err)
 	}

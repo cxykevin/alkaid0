@@ -50,7 +50,7 @@ func FormatAndDiagnose(workdir, filePath string) *FormatResult {
 	text := string(content)
 
 	// 检查是否需要 LSP
-	if _, err := resolveLanguageServer(ext); err != nil {
+	if _, err := resolveLanguageServerFor(workdir, ext); err != nil {
 		// 不支持 LSP 或 LSP 被禁用 — 做原生语法检查即可
 		formatLogger.Debug("no LSP for %s, native syntax check", ext)
 		result := &FormatResult{}
@@ -82,7 +82,7 @@ func (m *Manager) FormatAndDiagnose(workdir, filePath string) *FormatResult {
 	text := string(content)
 
 	// 检查是否有 LSP 支持
-	if _, err := resolveLanguageServer(ext); err != nil {
+	if _, err := resolveLanguageServerFor(workdir, ext); err != nil {
 		// 不支持 LSP — 做原生语法检查
 		formatLogger.Debug("no LSP for %s, native syntax check", ext)
 		result.Diagnostics = CheckNoLSPFileSyntax(ext, text)

@@ -345,7 +345,7 @@ func TestFetchSummarize(t *testing.T) {
 	var gotPrompt, gotRaw string
 	var gotModel int32
 	oldFn := summarizeFn
-	summarizeFn = func(_ context.Context, rawContent, summaryPrompt string, modelID int32) (string, error) {
+	summarizeFn = func(_ context.Context, rawContent, summaryPrompt string, modelID int32, _ string) (string, error) {
 		gotPrompt = summaryPrompt
 		gotRaw = rawContent
 		gotModel = modelID

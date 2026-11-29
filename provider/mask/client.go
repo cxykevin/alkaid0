@@ -3,6 +3,8 @@ package mask
 import (
 	"sync"
 
+	"github.com/cxykevin/alkaid0/config"
+
 	configStructs "github.com/cxykevin/alkaid0/config/structs"
 	"github.com/cxykevin/alkaid0/library/ahocorasick"
 	"gorm.io/gorm"
@@ -31,7 +33,12 @@ type ClientMasker struct {
 // NewClientMasker 创建客户端展示脱敏器。
 // db 为空、脱敏总开关关闭或映射表不存在时返回 nil。
 func NewClientMasker(db *gorm.DB) *ClientMasker {
-	eng := NewEngine(db)
+	return NewClientMaskerFor(db, config.GlobalConfigSafe())
+}
+
+// NewClientMaskerFor 使用指定工作区的生效配置创建客户端展示脱敏器。
+func NewClientMaskerFor(db *gorm.DB, cfg *configStructs.Config) *ClientMasker {
+	eng := NewEngineFor(db, cfg)
 	if eng == nil {
 		return nil
 	}

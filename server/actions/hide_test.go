@@ -25,7 +25,7 @@ func TestBuildConfigOptionsHideFilter(t *testing.T) {
 		},
 	}
 
-	options := buildConfigOptions(0, "", "unset")
+	options := buildConfigOptions("", 0, "", "unset")
 	var modelOpt *ConfigOption
 	for i := range options {
 		if options[i].ConfigID == "model" {
@@ -67,7 +67,7 @@ func TestBuildConfigOptionsCurrentValueFallback(t *testing.T) {
 	}
 
 	// 当前模型 1 被隐藏：currentValue 应回退到 0/vis-a
-	options := buildConfigOptions(1, "", "unset")
+	options := buildConfigOptions("", 1, "", "unset")
 	var modelOpt *ConfigOption
 	for i := range options {
 		if options[i].ConfigID == "model" {
@@ -97,7 +97,7 @@ func TestBuildConfigOptionsCurrentValueKeepsVisible(t *testing.T) {
 		},
 	}
 
-	options := buildConfigOptions(1, "", "unset")
+	options := buildConfigOptions("", 1, "", "unset")
 	var modelOpt *ConfigOption
 	for i := range options {
 		if options[i].ConfigID == "model" {
@@ -130,7 +130,7 @@ func TestResolveNewSessionModel(t *testing.T) {
 			2: {ModelID: "m2", Hide: false},
 			3: {ModelID: "m3", Hide: true},
 		})
-		if got := resolveNewSessionModel(1); got != 1 {
+		if got := resolveNewSessionModel("", 1); got != 1 {
 			t.Errorf("got %d, want 1", got)
 		}
 	})
@@ -140,7 +140,7 @@ func TestResolveNewSessionModel(t *testing.T) {
 			1: {ModelID: "m1", Hide: true},
 			2: {ModelID: "m2", Hide: false},
 		})
-		if got := resolveNewSessionModel(1); got != 2 {
+		if got := resolveNewSessionModel("", 1); got != 2 {
 			t.Errorf("got %d, want 2", got)
 		}
 	})
@@ -150,7 +150,7 @@ func TestResolveNewSessionModel(t *testing.T) {
 			0: {ModelID: "m0", Hide: false},
 			2: {ModelID: "m2", Hide: false},
 		})
-		if got := resolveNewSessionModel(0); got != 2 {
+		if got := resolveNewSessionModel("", 0); got != 2 {
 			t.Errorf("got %d, want 2（默认模型优先于模型0）", got)
 		}
 	})
@@ -160,7 +160,7 @@ func TestResolveNewSessionModel(t *testing.T) {
 			1: {ModelID: "m1", Hide: false},
 			2: {ModelID: "m2", Hide: true},
 		})
-		if got := resolveNewSessionModel(0); got != 1 {
+		if got := resolveNewSessionModel("", 0); got != 1 {
 			t.Errorf("got %d, want 1", got)
 		}
 	})
@@ -169,7 +169,7 @@ func TestResolveNewSessionModel(t *testing.T) {
 		setModels(2, map[int32]cfgStructs.ModelConfig{
 			2: {ModelID: "m2", Hide: true},
 		})
-		if got := resolveNewSessionModel(0); got != 0 {
+		if got := resolveNewSessionModel("", 0); got != 0 {
 			t.Errorf("got %d, want 0", got)
 		}
 	})

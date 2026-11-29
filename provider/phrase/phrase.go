@@ -10,9 +10,14 @@ import (
 	cfgStructs "github.com/cxykevin/alkaid0/config/structs"
 )
 
-// Enabled 短语系统是否启用。
+// Enabled 短语系统是否启用（全局配置包装）。
 func Enabled() bool {
 	return config.GlobalConfig.Context.Phrase.Enable
+}
+
+// EnabledFor 返回指定工作区生效配置中短语系统是否启用。
+func EnabledFor(root string) bool {
+	return config.For(root).Context.Phrase.Enable
 }
 
 // All 返回配置的全部短语（仅在启用时，保持配置顺序）。
@@ -21,10 +26,15 @@ func Enabled() bool {
 // 直接序列化（如 alk.cxykevin.top/phrases/list），nil 切片会变成 "phrases": null，
 // 客户端拿到 null 后既无法遍历也无法在配置树里新增（null 不是数组）。
 func All() []cfgStructs.Phrase {
-	if !Enabled() {
+	return AllFor("")
+}
+
+// AllFor 返回指定工作区生效配置的全部短语。
+func AllFor(root string) []cfgStructs.Phrase {
+	if !EnabledFor(root) {
 		return []cfgStructs.Phrase{}
 	}
-	if phrases := config.GlobalConfig.Context.Phrase.Phrases; phrases != nil {
+	if phrases := config.For(root).Context.Phrase.Phrases; phrases != nil {
 		return phrases
 	}
 	return []cfgStructs.Phrase{}
@@ -32,8 +42,13 @@ func All() []cfgStructs.Phrase {
 
 // Lookup 按短键查询短语（短键两侧空白被忽略）。
 func Lookup(short string) (cfgStructs.Phrase, bool) {
+	return LookupFor("", short)
+}
+
+// LookupFor 在指定工作区的生效配置中按短键查询短语。
+func LookupFor(root, short string) (cfgStructs.Phrase, bool) {
 	short = strings.TrimSpace(short)
-	for _, p := range All() {
+	for _, p := range AllFor(root) {
 		if p.Short == short {
 			return p, true
 		}
@@ -43,7 +58,12 @@ func Lookup(short string) (cfgStructs.Phrase, bool) {
 
 // ListText 渲染短语列表文本（/s 无参数时的输出）。
 func ListText() string {
-	list := All()
+	return ListTextFor("")
+}
+
+// ListTextFor 渲染指定工作区的短语列表文本。
+func ListTextFor(root string) string {
+	list := AllFor(root)
 	if len(list) == 0 {
 		return "**No phrases configured.** 在 `config.json` 的 `phrase.phrases` 中配置 `{short, text, desc}` 并将 `phrase.enable` 设为 `true`。"
 	}

@@ -204,7 +204,7 @@ func pythonTask(session *structs.Chats, mp map[string]*any, cross []*any) (bool,
 		env = append(env, "ALKAID0_WORKFLOW_CONN_INFO="+workflowConnInfo(config.GlobalConfig.Server))
 	}
 
-	for k, v := range config.GlobalConfig.Agent.TerminalEnvs {
+	for k, v := range config.For(session.Root).Agent.TerminalEnvs {
 		env = append(env, k+"="+v)
 	}
 
@@ -273,8 +273,8 @@ func pythonTask(session *structs.Chats, mp map[string]*any, cross []*any) (bool,
 		SandboxSpecified: sandboxSpecified,
 		WritableDirs:     nonEmptyDirs(pythonenv.VenvDir()),
 		// 终端任务的运行用户/用户组（配置 Agent.User / Agent.UserGroup；无法切换时沙盒侧告警并回退当前用户）
-		User:      config.GlobalConfig.Agent.User,
-		UserGroup: config.GlobalConfig.Agent.UserGroup,
+		User:      config.For(session.Root).Agent.User,
+		UserGroup: config.For(session.Root).Agent.UserGroup,
 		RunID:     runID,
 		Workspace: workspace,
 		UpdateFn:  updateFn,

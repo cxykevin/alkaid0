@@ -475,7 +475,7 @@ func getOrCreateDB(directory string) (*DB, error) {
 	}
 
 	// 如果单模型没有设置 URL/Key，使用全局默认
-	cfg := config.GlobalConfigSafe()
+	cfg := config.For(directory)
 	if cdb.providerURL == "" {
 		cdb.providerURL = cfg.Model.ProviderURL
 	}

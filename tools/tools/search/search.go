@@ -952,7 +952,7 @@ func errResult(msg string, cross []*any) (bool, []*any, map[string]*any, error) 
 // ---------------------------------------------------------------------------
 
 // SummarizeFn 搜索结果总结函数类型，由 SetSummarizeFn 注入以避免循环导入
-type SummarizeFn func(ctx context.Context, rawResult, query string, modelID int32) (string, error)
+type SummarizeFn func(ctx context.Context, rawResult, query string, modelID int32, root string) (string, error)
 
 // summarizeFn 函数指针，由 SetSummarizeFn 在启动时注入
 var summarizeFn SummarizeFn
@@ -963,14 +963,14 @@ func SetSummarizeFn(fn SummarizeFn) {
 }
 
 // runOnlineSearch 执行在线搜索，并通过 LLM 总结结果
-func runOnlineSearch(_ *structs.Chats, mp map[string]*any, cross []*any) (bool, []*any, map[string]*any, error) {
+func runOnlineSearch(session *structs.Chats, mp map[string]*any, cross []*any) (bool, []*any, map[string]*any, error) {
 	query, err := getStringParam(mp, "query")
 	if err != nil {
 		return errResult(err.Error(), cross)
 	}
 
 	// 读取在线搜索配置
-	onCfg := config.GlobalConfig.Context.OnlineSearch
+	onCfg := config.For(session.Root).Context.OnlineSearch
 
 	// 构建搜索引擎配置（本项目自有配置结构 → 搜索引擎配置结构）
 	seCfg := onCfg.EngineConfig()
@@ -993,17 +993,17 @@ func runOnlineSearch(_ *structs.Chats, mp map[string]*any, cross []*any) (bool, 
 	}
 
 	// 获取总结模型
-	summaryModelID := config.GlobalConfig.Context.SearchSummaryModel
+	summaryModelID := config.For(session.Root).Context.SearchSummaryModel
 	if summaryModelID == 0 {
-		summaryModelID = config.GlobalConfig.Agent.SummaryModel
+		summaryModelID = config.For(session.Root).Agent.SummaryModel
 	}
 	if summaryModelID == 0 {
-		summaryModelID = config.GlobalConfig.Model.DefaultModelID
+		summaryModelID = config.For(session.Root).Model.DefaultModelID
 	}
 	found := summaryModelID != 0
 	if !found {
 		// 兜底：取 Models 中第一个可用模型
-		for id := range config.GlobalConfig.Model.Models {
+		for id := range config.For(session.Root).Model.Models {
 			summaryModelID = id
 			found = true
 			break
@@ -1027,7 +1027,7 @@ func runOnlineSearch(_ *structs.Chats, mp map[string]*any, cross []*any) (bool, 
 		}, nil
 	}
 
-	summary, err := summarizeFn(context.Background(), rawResult, query, summaryModelID)
+	summary, err := summarizeFn(context.Background(), rawResult, query, summaryModelID, session.Root)
 	if err != nil {
 		logger.Error("failed to summarize search result: %v", err)
 		// 总结失败时降级返回原始搜索结果

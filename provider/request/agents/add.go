@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/cxykevin/alkaid0/config"
 	agentconfig "github.com/cxykevin/alkaid0/provider/request/agents/config"
 	"github.com/cxykevin/alkaid0/storage/structs"
 	storageStructs "github.com/cxykevin/alkaid0/storage/structs"
@@ -51,7 +52,7 @@ func AddAgent(session *structs.Chats, agentCode string, agentID string, path str
 		return err
 	}
 
-	_, ok := agentconfig.GetAgentConfig(agentID)
+	_, ok := agentconfig.GetAgentConfigFor(config.For(session.Root), agentID)
 	if !ok {
 		return errors.New("agent id not found")
 	}

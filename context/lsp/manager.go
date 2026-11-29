@@ -143,7 +143,7 @@ func (m *Manager) getClient(workdir, filePath string) (*Client, error) {
 	langID := languageIDFromExt(ext)
 
 	// 解析语言服务器配置
-	serverCfg, err := resolveLanguageServer(ext)
+	serverCfg, err := resolveLanguageServerFor(workdir, ext)
 	if err != nil {
 		return nil, fmt.Errorf("unsupported file type %s: %w", ext, err)
 	}

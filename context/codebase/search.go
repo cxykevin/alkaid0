@@ -293,7 +293,7 @@ func (cdb *DB) searchVectorOnly(ctx context.Context, query string, limit int) ([
 //   - BM25RetentionScore: BM25 保留阈值（0 不限制）
 func (cdb *DB) searchHybrid(ctx context.Context, query string, limit int) ([]SearchResult, error) {
 	// 加载搜索引擎配置
-	cfg := config.GlobalConfigSafe()
+	cfg := config.For(cdb.directory)
 	ec := cfg.Context.Codebase
 	bm25Weight := clampWeight(ec.BM25Weight, 0.7)
 	vecWeight := 1.0 - bm25Weight

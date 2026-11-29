@@ -98,7 +98,7 @@ func userAddMsgWithID(session *storageStructs.Chats, msg string, refers *storage
 	var segInfos []classifier.SegmentInfo
 	if skipPreprocess {
 		transformedMsg = msg
-	} else if !config.GlobalConfig.Agent.DisablePromptPreprocess {
+	} else if !config.For(session.Root).Agent.DisablePromptPreprocess {
 		var err error
 		transformedMsg, segInfos, err = classifier.ClassifyAndTransform(session, msg)
 		if err != nil {
@@ -373,16 +373,16 @@ func EvaluateApprovalRules(session *storageStructs.Chats, toolCalls []ToolCall) 
 	// 配置优先级：活跃 Agent 配置 > 全局默认配置。
 	// 主会话没有活跃 Agent 时始终从全局规则开始。
 	if autoApprove == "" {
-		autoApprove = strings.TrimSpace(config.GlobalConfig.Agent.DefaultAutoApprove)
+		autoApprove = strings.TrimSpace(config.For(session.Root).Agent.DefaultAutoApprove)
 		logger.Debug("EvaluateRules: using DefaultAutoApprove=%q", autoApprove)
 	}
 	if autoReject == "" {
-		autoReject = strings.TrimSpace(config.GlobalConfig.Agent.DefaultAutoReject)
+		autoReject = strings.TrimSpace(config.For(session.Root).Agent.DefaultAutoReject)
 		logger.Debug("EvaluateRules: using DefaultAutoReject=%q", autoReject)
 	}
 
 	// 系统内置的默认规则
-	useBuiltin := !config.GlobalConfig.Agent.IgnoreDefaultRules
+	useBuiltin := !config.For(session.Root).Agent.IgnoreDefaultRules
 	builtinAutoApprove := ""
 	builtinAutoReject := ""
 	if useBuiltin {
@@ -1152,7 +1152,7 @@ func SendRequest(ctx context.Context, session *storageStructs.Chats, callback fu
 
 	// 确定使用的模型 ID：优先使用子代理配置的模型，否则使用会话最后选择的模型
 	modelID := session.EffectiveModelID()
-	modelCfg, ok := config.GlobalConfig.Model.Models[int32(modelID)]
+	modelCfg, ok := config.For(session.Root).Model.Models[int32(modelID)]
 	if !ok {
 		return true, errors.New("model not found")
 	}
@@ -1360,7 +1360,7 @@ func SendRequest(ctx context.Context, session *storageStructs.Chats, callback fu
 	}
 
 	// 创建安全 key 上下文引擎：请求出站脱敏 + 响应流式还原（未启用时返回 nil，零行为变化）
-	eng := mask.NewEngine(session.DB)
+	eng := mask.NewEngineFor(session.DB, config.For(session.Root))
 
 	// 向 LLM 发送请求，solveFunc 会在每个流式 chunk 到达时被调用
 	requestErr := SimpleOpenAIRequest(ctx, modelCfg.ProviderURL, modelCfg.ProviderKey, modelCfg.ModelID, *obj, eng, solveFunc)

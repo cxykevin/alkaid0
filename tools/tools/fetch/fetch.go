@@ -208,7 +208,7 @@ func fetchURL(session *structs.Chats, mp map[string]*any, cross []*any) (bool, [
 	}
 
 	// 注入配置的 RewriteHeaders（URL 正则匹配），AI 自定义 headers 随后覆盖注入值
-	injectRewriteHeaders(req, urlStr)
+	injectRewriteHeaders(req, urlStr, session.Root)
 
 	// 用户自定义 headers（多行 "Key: Value"），优先于默认 headers
 	if err := parseHeaders(req, headerRaw); err != nil {
@@ -228,7 +228,7 @@ func fetchURL(session *structs.Chats, mp map[string]*any, cross []*any) (bool, [
 	}
 
 	client := &http.Client{
-		Transport: buildTransport(hidden),
+		Transport: buildTransport(hidden, session.Root),
 		Timeout:   time.Duration(timeout) * time.Second,
 	}
 	resp, err := client.Do(req)
@@ -250,11 +250,11 @@ func fetchURL(session *structs.Chats, mp map[string]*any, cross []*any) (bool, [
 
 	// LLM 总结（summary 非空且配置了总结模型时）
 	if summary != "" && summarizeFn != nil {
-		modelID := resolveSummaryModel()
+		modelID := resolveSummaryModel(session.Root)
 		if modelID == 0 {
 			logger.Warn("no SearchSummaryModel configured, skipping summary for %s", urlStr)
 		} else {
-			s, err := summarizeFn(context.Background(), content, summary, modelID)
+			s, err := summarizeFn(context.Background(), content, summary, modelID, session.Root)
 			if err != nil {
 				logger.Error("fetch summary failed: %v, falling back to raw content", err)
 			} else if s != "" {
@@ -317,8 +317,8 @@ func intAny(v int) *any {
 // injectRewriteHeaders 注入 Agent.Fetch.RewriteHeaders 中 URL 匹配的请求头。
 // map 遍历无序，按键排序保证确定性；同一 URL 命中多个正则时按 key 顺序依次注入，
 // 后注入的覆盖先注入的。AI 在 headers 参数显式提供的同名头随后覆盖注入值。
-func injectRewriteHeaders(req *http.Request, urlStr string) {
-	headers := config.GlobalConfig.Agent.Fetch.RewriteHeaders
+func injectRewriteHeaders(req *http.Request, urlStr, workdir string) {
+	headers := config.For(workdir).Agent.Fetch.RewriteHeaders
 	if len(headers) == 0 {
 		return
 	}
@@ -360,10 +360,10 @@ func parseHeaders(req *http.Request, raw string) error {
 
 // buildTransport 构建 HTTP 传输层。hidden=false 用标准库（代理交给 Go 原生处理）；
 // hidden=true 用 utls 伪装，代理在 DialTLSContext 内手动建隧道以保留指纹。
-func buildTransport(hidden bool) *http.Transport {
+func buildTransport(hidden bool, workdir string) *http.Transport {
 	if !hidden {
 		return &http.Transport{
-			Proxy:                 proxyFromConfig(),
+			Proxy:                 proxyFromConfig(workdir),
 			ForceAttemptHTTP2:     true,
 			MaxIdleConns:          10,
 			IdleConnTimeout:       90 * time.Second,
@@ -371,12 +371,12 @@ func buildTransport(hidden bool) *http.Transport {
 			ExpectContinueTimeout: time.Second,
 		}
 	}
-	return buildHiddenTransport()
+	return buildHiddenTransport(workdir)
 }
 
 // proxyFromConfig 读取全局 Agent.FetchProxy；为空时返回 nil（直连，不使用系统环境代理）。
-func proxyFromConfig() func(*http.Request) (*url.URL, error) {
-	p := config.GlobalConfig.Agent.FetchProxy
+func proxyFromConfig(workdir string) func(*http.Request) (*url.URL, error) {
+	p := config.For(workdir).Agent.FetchProxy
 	if strings.TrimSpace(p) == "" {
 		return nil
 	}
@@ -389,8 +389,8 @@ func proxyFromConfig() func(*http.Request) (*url.URL, error) {
 }
 
 // fetchProxyURL 解析全局 FetchProxy 为 *url.URL（hidden 模式手动隧道用），失败返回 nil。
-func fetchProxyURL() *url.URL {
-	p := config.GlobalConfig.Agent.FetchProxy
+func fetchProxyURL(workdir string) *url.URL {
+	p := config.For(workdir).Agent.FetchProxy
 	if strings.TrimSpace(p) == "" {
 		return nil
 	}
@@ -406,13 +406,13 @@ func fetchProxyURL() *url.URL {
 // 不设置 transport.Proxy：配置了 FetchProxy 时在 DialTLSContext 内手动建立
 // CONNECT/socks5 隧道再包裹 utls，避免 Go 原生 Proxy 在 https+代理下跳过
 // 自定义 TLS dialer 导致指纹失效。
-func buildHiddenTransport() *http.Transport {
+func buildHiddenTransport(workdir string) *http.Transport {
 	dialer := &net.Dialer{
 		Timeout:   maxTimeout * time.Second,
 		KeepAlive: 30 * time.Second,
 	}
 	spec := buildFingerprintSpec()
-	proxyURL := fetchProxyURL()
+	proxyURL := fetchProxyURL(workdir)
 
 	transport := &http.Transport{
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -582,7 +582,7 @@ func setBrowserHeaders(req *http.Request) {
 // ---------------------------------------------------------------------------
 
 // SummarizeFn 抓取内容总结函数类型，由 SetSummarizeFn 注入。
-type SummarizeFn func(ctx context.Context, rawContent, summaryPrompt string, modelID int32) (string, error)
+type SummarizeFn func(ctx context.Context, rawContent, summaryPrompt string, modelID int32, root string) (string, error)
 
 // summarizeFn 函数指针，由 SetSummarizeFn 在启动时注入。
 var summarizeFn SummarizeFn
@@ -594,8 +594,8 @@ func SetSummarizeFn(fn SummarizeFn) {
 
 // resolveSummaryModel 直接共用全局 SearchSummaryModel 配置（用户要求，不做回退链）。
 // 返回 0 表示未配置，调用方应降级返回原始内容。
-func resolveSummaryModel() int32 {
-	return config.GlobalConfig.Context.SearchSummaryModel
+func resolveSummaryModel(workdir string) int32 {
+	return config.For(workdir).Context.SearchSummaryModel
 }
 
 // ---------------------------------------------------------------------------

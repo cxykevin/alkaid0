@@ -563,53 +563,75 @@ workflow 终端的临时对象内容不是原始 stdout，而是按事件流渲�
 
 ### 3.6. `alk.cxykevin.top/config/get` `alk.cxykevin.top/config/set`
 
-获取和设置当前会话的完整配置。这两个方法用于远程读取或修改运行时的配置状态。
+获取和设置配置。默认（`project=false`）操作进程全局配置；`project=true` 时按会话工作区操作项目 override 文件。
 
 #### 3.6.1. `alk.cxykevin.top/config/get`
 
-获取完整的当前配置。
-
-- **请求参数**：无（`ConfigGetRequest` 为空对象）
-
-  ```json
-  {}
-  ```
-
-- **响应**：
-
-  ```json
-  {
-    "config": { ... }
-  }
-  ```
-
-  - `config` ***object***: 完整的全局配置对象。结构见 [`config/structs/structs.go`](https://github.com/cxykevin/alkaid0/blob/main/config/structs/structs.go)。
-
-> **注意**：返回值为全局配置的直接指针引用，响应内容随后台配置变化实时更新。
-
-#### 3.6.2. `alk.cxykevin.top/config/set`
-
-写入（部分更新）配置并自动持久化。支持**部分更新**——只有请求中显式指定的字段会被覆盖，未指定的字段保持现有值不变。写入成功后自动保存到配置文件，并触发所有已注册的重载钩子（包括配置广播推送到所有已连接的客户端）。
+获取配置快照。
 
 - **请求参数**：
 
   ```json
   {
-    "config": { ... }
+    "project": false,
+    "sessionId": "sess_1:/path/to/workspace"
   }
   ```
 
-  - `config` ***object***: 需要更新的配置片段。接受完整的或部分的配置 JSON。支持**深层嵌套字段的部分更新**（如 `Model.defaultModelID`）。
+  - `project` ***bool***（可选，默认 `false`）：`true` 时返回该会话工作区的「全局 + override」生效配置。
+  - `sessionId` ***string***：`project=true` 时必填，且必须是当前连接通过 `session/new` 或 `session/resume` 绑定过的会话。
 
-- **响应**：成功时返回空对象 `{}`（`result` 非空，确保带 ID 的请求能收到响应而非永久等待）。失败时返回错误信息。
+- **响应**：
+
+  ```json
+  {
+    "config": { ... },
+    "project": {
+      "path": "/path/to/workspace/.alkaid0/override.json",
+      "override": { ... },
+      "applied": true,
+      "error": ""
+    }
+  }
+  ```
+
+  - `config` ***object***: 生效配置快照。`project=false` 时是全局配置，行为与历史版本一致。
+  - `project` ***object***: 仅 `project=true` 时返回。`override` 是原始 override 文件内容（无文件为 `{}`）；`applied` 表示是否成功应用；`error` 为权限、符号链接、JSON 或 IO 错误。
+
+> 响应是 JSON 快照，不是全局配置对象的指针；`project=true` 只影响当前会话所在工作区。
+
+#### 3.6.2. `alk.cxykevin.top/config/set`
+
+写入（部分更新）配置。默认写入全局配置并触发重载钩子；`project=true` 只更新会话工作区的 override，不触碰全局配置、不触发全局 reload hooks。
+
+- **请求参数**：
+
+  ```json
+  {
+    "config": { ... },
+    "project": false,
+    "sessionId": "sess_1:/path/to/workspace"
+  }
+  ```
+
+  - `config` ***object***: 配置补丁。全局模式下为深层部分更新；项目模式下合并进现有 override（对象递归合并、map 同名 key 合并、`null` 删除 map key、**数组整段替换**）。
+  - `project` ***bool***（可选，默认 `false`）。
+  - `sessionId` ***string***：`project=true` 时必填，且必须绑定到当前连接。
+
+- **响应**：成功时返回空对象 `{}`。
 
 - **错误**：
 
   | 场景 | 错误信息 |
   |---|---|
-  | `config` 字段为 `null` / 缺失 | `"config is required"` |
+  | `config` 缺失 / `null` | `"config is required"` |
   | `config` 不是合法 JSON | `"invalid JSON config"` |
-  | JSON 字段与配置结构不匹配 | `"failed to apply config: ..."` |
+  | `project=true` 缺少 sessionId | `"sessionId is required when project=true"` |
+  | 会话未绑定到当前连接 | `"session ... is not bound to this connection"` |
+  | 全局 config 字段不匹配 | `"failed to apply config: ..."` |
+  | 项目 override 写失败 | `"failed to write project override: ..."` |
+
+项目 override 写入使用同目录临时文件 + rename 原子替换，并强制 `0600`；Unix 上读取时同样要求严格 `0600`，符号链接/目录/非法 JSON 一律忽略并回退全局配置。`全局 + override` 合并时 slice 追加，而编辑 override 文件自身的 patch 中 slice 替换。
 
 ### 3.7. `alk.cxykevin.top/session/get_background` / `alk.cxykevin.top/session/get_effort`
 

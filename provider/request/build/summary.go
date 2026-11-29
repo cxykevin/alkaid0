@@ -24,13 +24,27 @@ func Summary(chatID uint32, agentID string, db *gorm.DB) (uint64, *reqStruct.Cha
 	if agentID != "" {
 		keepNum = 0
 	}
-	return SummaryWithKeepNumber(chatID, agentID, db, keepNum)
+	return SummaryWithKeepNumberFor(chatID, agentID, "", db, keepNum)
 }
 
-// SummaryWithKeepNumber 请求总结(指定保留条数)
-func SummaryWithKeepNumber(chatID uint32, agentID string, db *gorm.DB, keepNum int) (uint64, *reqStruct.ChatCompletionRequest, error) {
+// SummaryFor 请求总结（指定工作区）。
+func SummaryFor(chatID uint32, agentID string, root string, db *gorm.DB) (uint64, *reqStruct.ChatCompletionRequest, error) {
+	keepNum := summaryKeepNumber
+	if agentID != "" {
+		keepNum = 0
+	}
+	return SummaryWithKeepNumberFor(chatID, agentID, root, db, keepNum)
+}
 
-	modelConfig, err := GetModelConfig(config.GlobalConfig.Agent.SummaryModel)
+// SummaryWithKeepNumber 请求总结(指定保留条数，使用全局配置)
+func SummaryWithKeepNumber(chatID uint32, agentID string, db *gorm.DB, keepNum int) (uint64, *reqStruct.ChatCompletionRequest, error) {
+	return SummaryWithKeepNumberFor(chatID, agentID, "", db, keepNum)
+}
+
+// SummaryWithKeepNumberFor 请求总结(指定保留条数与工作区)
+func SummaryWithKeepNumberFor(chatID uint32, agentID string, root string, db *gorm.DB, keepNum int) (uint64, *reqStruct.ChatCompletionRequest, error) {
+	cfg := config.For(root)
+	modelConfig, err := GetModelConfigFor(cfg, cfg.Agent.SummaryModel)
 	if err != nil {
 		return 0, nil, err
 	}

@@ -18,6 +18,7 @@ func updateCfgsToConns() {
 	sessLock.Lock()
 	type sessModel struct {
 		sid     string
+		root    string
 		modelID uint32
 		role    string
 		effort  string
@@ -30,6 +31,7 @@ func updateCfgsToConns() {
 			agents.LoadRole(sess.session)
 			updates = append(updates, sessModel{
 				sid:     sid,
+				root:    sess.session.Root,
 				modelID: sess.session.EffectiveModelID(),
 				role:    sess.session.Role,
 				effort:  sess.session.ReasoningEffort,
@@ -43,7 +45,7 @@ func updateCfgsToConns() {
 			SessionID: u.sid,
 			Update: SessionUpdateUpdate{
 				SessionUpdate: "config_option_update",
-				ConfigOptions: buildConfigOptions(uint32(u.modelID), u.role, u.effort),
+				ConfigOptions: buildConfigOptions(u.root, uint32(u.modelID), u.role, u.effort),
 			},
 		}, 0)
 	}

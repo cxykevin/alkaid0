@@ -18,9 +18,9 @@ func generateTitle(sess *structs.Chats, sessionID string, full bool) {
 			err   error
 		)
 		if full {
-			title, err = request.TitleSummaryFull(sess.GetContext(), sess.DB, sess.ID)
+			title, err = request.TitleSummaryFullFor(sess.GetContext(), sess.DB, sess.ID, sess.Root)
 		} else {
-			title, err = request.TitleSummary(sess.GetContext(), sess.DB, sess.ID)
+			title, err = request.TitleSummaryFor(sess.GetContext(), sess.DB, sess.ID, sess.Root)
 		}
 		if err != nil {
 			logger.Warn("auto title failed for chatID=%d: %v", sess.ID, err)

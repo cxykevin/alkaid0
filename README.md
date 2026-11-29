@@ -96,6 +96,18 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o alkaid0 .
 C:\ProgramData\alkaid0\config.json
 ```
 
+### 项目级配置覆盖
+
+每个工作区可以放置一份 `<workspace>/.alkaid0/override.json`，作为该项目会话的配置覆盖。服务端按工作区解析「全局配置 + 项目 override」，不同工作区互不影响，全局 `config.json` 永远不会写入项目值。
+
+- 合并语义：对象/struct 递归合并；map 同名 key 递归合并，叶子覆盖，值为 `null` 时删除该 key；slice 追加（全局元素在前）；标量覆盖。
+- 文件权限必须严格为 `0600`（Unix）；拒绝符号链接、目录、非法 JSON 或超大文件。不满足时忽略 override 并继续使用全局配置，不影响服务。
+- 热更新：修改 override 文件或执行 `/reload` 后，下一次读取配置立即使用新值；无需重启服务。
+- 客户端通过 `alk.cxykevin.top/config/get|set` 的 `project=true` + `sessionId` 读写**当前已绑定会话**工作区的 override；`project=false` 仍是原来的全局配置读写。
+- 编辑 override 文件自身时，数组是整段替换；应用 `全局 + override` 时数组是追加。两种语义不同，客户端需注意。
+- `Server`、`Python`、`Feedback`/telemetry、mock 服务及沙箱运行用户/属主等进程级字段不参与项目覆盖。
+- AI 工具（`edit` / `read` / `file` / `fs`）无法写入 `.alkaid0` 下的 override；沙盒内 `.alkaid0` 保持 list-only（AI 临时目录 `.alkaid0/temp`、`.alkaid0/temps` 除外，工具与沙盒都放行读写）。`run` 的 `sandbox=false` 是用户显式授权的逃生门，本期不做命令字符串过滤。
+
 ```json
 {
     "$schema": "https://raw.githubusercontent.com/cxykevin/alkaid0/refs/heads/main/docs/schemas/config.json",
@@ -380,7 +392,7 @@ C:\ProgramData\alkaid0\config.json
 
 ### 远程配置 RPC
 
-支持通过 RPC 方法 `alk.cxykevin.top/config/get` 和 `alk.cxykevin.top/config/set` 远程读取和修改配置，方便客户端集成。
+支持通过 RPC 方法 `alk.cxykevin.top/config/get` 和 `alk.cxykevin.top/config/set` 远程读取和修改配置，方便客户端集成。默认操作全局配置；传入 `project=true` 与已绑定会话的 `sessionId` 时，读写该会话工作区的 `.alkaid0/override.json`（详见 `docs/acp/extension.md` §3.6）。
 
 ---
 

@@ -67,7 +67,7 @@ except:
 func resolveCurrentModel(session *storageStructs.Chats) (string, error) {
 	modelID := session.EffectiveModelID()
 
-	modelCfg, ok := config.GlobalConfig.Model.Models[int32(modelID)]
+	modelCfg, ok := config.For(session.Root).Model.Models[int32(modelID)]
 	if !ok {
 		return "", fmt.Errorf("model %d not found in config", modelID)
 	}

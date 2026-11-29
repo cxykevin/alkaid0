@@ -82,7 +82,7 @@ func TestSessionNewRoleArgParsing(t *testing.T) {
 func TestBuildConfigOptionsRole(t *testing.T) {
 	setupRoleTestConfig(t)
 
-	options := buildConfigOptions(0, "reviewer", "unset")
+	options := buildConfigOptions("", 0, "reviewer", "unset")
 	var roleOpt *ConfigOption
 	for i := range options {
 		if options[i].ConfigID == "role" {

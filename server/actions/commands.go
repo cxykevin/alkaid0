@@ -344,14 +344,14 @@ var commandMaps = map[string]*cmdObj{
 			// 演示/直播模式下回复里不能回显待脱敏值：add 后映射虽已存在、Text 能替换，
 			// 但 del 会先删掉映射（Text 已无法识别），所以统一用占位符展示。
 			shown := val
-			if cfg := config.GlobalConfigSafe().DataMask; cfg.Enable && cfg.MaskClientMessages {
+			if cfg := config.For(obj.session.Root).DataMask; cfg.Enable && cfg.MaskClientMessages {
 				shown = "***"
 			}
 			switch op {
 			case "add":
 				// 引擎禁用时 AddCustom 只会往 DB 里写一条永远不生效的记录，
 				// 却回复"已脱敏"。必须显式失败，避免用户误以为敏感值已被保护。
-				if !config.GlobalConfig.DataMask.Enable {
+				if !config.For(obj.session.Root).DataMask.Enable {
 					return false, fmt.Errorf("data mask is disabled (DataMask.Enable=false); /mask add has no effect")
 				}
 				err = mask.AddCustom(obj.session.DB, val)
@@ -397,10 +397,10 @@ var commandMaps = map[string]*cmdObj{
 			arg = strings.TrimSpace(arg)
 			if arg == "" {
 				// 无参数：列出所有短语
-				broadcastCmdText(obj, phrase.ListText())
+				broadcastCmdText(obj, phrase.ListTextFor(obj.session.Root))
 				return false, nil
 			}
-			p, ok := phrase.Lookup(arg)
+			p, ok := phrase.LookupFor(obj.session.Root, arg)
 			if !ok {
 				return false, fmt.Errorf("unknown phrase %q — use /s to list configured phrases", arg)
 			}

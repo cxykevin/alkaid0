@@ -85,7 +85,8 @@ func RequestBody(chatID uint32, modelID int32, agentCode string, toolsList *[]*p
 	if chatLn != nil && chatLn.DB == nil {
 		chatLn.DB = db
 	}
-	modelConfig, err := GetModelConfig(modelID)
+	cfg := config.For(chatLn.Root)
+	modelConfig, err := GetModelConfigFor(cfg, modelID)
 	if err != nil {
 		return nil, err
 	}
@@ -504,8 +505,8 @@ scan:
 	systemContent += globalRendered + "\n\n"
 
 	// 2. 用户设置 (GlobalPrompt)
-	if config.GlobalConfig.Agent.GlobalPrompt != "" {
-		systemContent += config.GlobalConfig.Agent.GlobalPrompt + "\n\n"
+	if cfg.Agent.GlobalPrompt != "" {
+		systemContent += cfg.Agent.GlobalPrompt + "\n\n"
 	}
 
 	// 3. agent 提示词：活跃子代理与会话 role 都经 agentCfg 传入
@@ -523,8 +524,8 @@ scan:
 	// 5. 工具列表（工具定义走 API tools 参数）
 
 	// 6. 自动审批规则说明 — 告知 AI 哪些工具会不经确认直接执行
-	autoApproveRules := getEffectiveAutoApprove(agentCfg)
-	autoRejectRules := getEffectiveAutoReject(agentCfg)
+	autoApproveRules := getEffectiveAutoApprove(cfg, agentCfg)
+	autoRejectRules := getEffectiveAutoReject(cfg, agentCfg)
 	var approvalInfo string
 	if autoApproveRules != "" || autoRejectRules != "" {
 		approvalInfo += "\n## Auto Approval Rules\n"
@@ -542,7 +543,7 @@ scan:
 	}
 
 	// 7. [path:@temp/...] marker explanation
-	if !config.GlobalConfig.Agent.DisablePromptPreprocess {
+	if !cfg.Agent.DisablePromptPreprocess {
 		systemContent += "\n## Prompt Preprocessing\n"
 		systemContent += "When user input contains large code blocks or logs, they are extracted and saved to temporary files.\n"
 		systemContent += "The user message will show [path:@temp/prompt/code-...] (for code) or [path:@temp/prompt/log-...] (for log) instead.\n"
@@ -1540,19 +1541,19 @@ func suffixTokenIndex(l *list.List) map[*list.Element]int {
 }
 
 // getEffectiveAutoApprove 获取用户配置的 AutoApprove 规则（不含内置规则合并）
-func getEffectiveAutoApprove(agentCfg cfgStruct.AgentConfig) string {
+func getEffectiveAutoApprove(cfg *cfgStruct.Config, agentCfg cfgStruct.AgentConfig) string {
 	r := strings.TrimSpace(agentCfg.AutoApprove)
-	if r == "" {
-		r = strings.TrimSpace(config.GlobalConfig.Agent.DefaultAutoApprove)
+	if r == "" && cfg != nil {
+		r = strings.TrimSpace(cfg.Agent.DefaultAutoApprove)
 	}
 	return r
 }
 
 // getEffectiveAutoReject 获取用户配置的 AutoReject 规则（不含内置规则合并）
-func getEffectiveAutoReject(agentCfg cfgStruct.AgentConfig) string {
+func getEffectiveAutoReject(cfg *cfgStruct.Config, agentCfg cfgStruct.AgentConfig) string {
 	r := strings.TrimSpace(agentCfg.AutoReject)
-	if r == "" {
-		r = strings.TrimSpace(config.GlobalConfig.Agent.DefaultAutoReject)
+	if r == "" && cfg != nil {
+		r = strings.TrimSpace(cfg.Agent.DefaultAutoReject)
 	}
 	return r
 }

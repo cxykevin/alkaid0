@@ -72,7 +72,7 @@ func traceWorkspaceRoot(session *structs.Chats, nowpath string) string {
 // VisionMaxDimension 读取当前模型的图片长边上限；0 表示不缩放。
 // 服务端解析用户消息图片（ACP image 块）时也需要这个值。
 func VisionMaxDimension(session *structs.Chats) int {
-	cfg := config.GlobalConfigSafe()
+	cfg := config.For(session.Root)
 	if cfg == nil {
 		return DefaultVisionMaxDimension
 	}

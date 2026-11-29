@@ -40,7 +40,7 @@ func ActivateAgent(session *structs.Chats, agentCode string, prompt string) erro
 	}
 
 	// 取agent配置（内部代理不能被 AI 激活，按不存在处理）
-	agentConfig, ok := agentconfig.GetAgentConfig(obj.AgentID)
+	agentConfig, ok := agentconfig.GetAgentConfigFor(config.For(session.Root), obj.AgentID)
 	if !ok || agentConfig.Internal {
 		return errors.New("Agent not found")
 	}
@@ -132,7 +132,7 @@ func DeactivateAgent(session *structs.Chats, prompt string) error {
 		sumCtx = context.Background()
 	}
 	if hadActiveAgent {
-		if summary, summaryErr := request.Summary(sumCtx, session.DB, session.ID, oldAgent); summaryErr != nil {
+		if summary, summaryErr := request.SummaryFor(sumCtx, session.DB, session.ID, oldAgent, session.Root); summaryErr != nil {
 			logger.Warn("failed to summarize deactivated agent %q: %v", oldAgent, summaryErr)
 		} else if summary != "" {
 			mainAgentID := ""
@@ -162,13 +162,13 @@ func ActivateInternalAgent(session *structs.Chats, agentID, instanceID, prompt s
 	if session == nil || session.DB == nil {
 		return errors.New("activate internal agent: nil session or db")
 	}
-	cfg, ok := agentconfig.GetAgentConfig(agentID)
+	cfg, ok := agentconfig.GetAgentConfigFor(config.For(session.Root), agentID)
 	if !ok || !cfg.Internal {
 		return fmt.Errorf("internal agent %q not found", agentID)
 	}
 	// goal-check 的模型可单独配置；-1/0 表示跟随会话模型（EffectiveModelID 已按 >0 判定）。
-	if agentID == GoalCheckAgentID && config.GlobalConfig.Agent.GoalCheckModel > 0 {
-		cfg.AgentModel = config.GlobalConfig.Agent.GoalCheckModel
+	if agentID == GoalCheckAgentID && config.For(session.Root).Agent.GoalCheckModel > 0 {
+		cfg.AgentModel = config.For(session.Root).Agent.GoalCheckModel
 	}
 	if instanceID == "" {
 		instanceID = agentID

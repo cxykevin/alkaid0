@@ -35,14 +35,14 @@ func (obj *sessionObj) clientMasker() *mask.ClientMasker {
 	if obj == nil || obj.session == nil || obj.session.DB == nil {
 		return nil
 	}
-	cfg := config.GlobalConfigSafe().DataMask
+	cfg := config.For(obj.session.Root).DataMask
 	if !cfg.Enable || !cfg.MaskClientMessages {
 		return nil
 	}
 	obj.clientMaskMu.Lock()
 	defer obj.clientMaskMu.Unlock()
 	if obj.clientMask == nil {
-		obj.clientMask = mask.NewClientMasker(obj.session.DB)
+		obj.clientMask = mask.NewClientMaskerFor(obj.session.DB, config.For(obj.session.Root))
 	}
 	if obj.clientMask != nil {
 		obj.clientMask.SetConfig(cfg)

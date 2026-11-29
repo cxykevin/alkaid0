@@ -18,25 +18,35 @@ const TitleTimeout = 30 * time.Second
 // TitleSummary 生成会话标题（首次生成：第一条用户请求 + 第一条 AI 响应）。
 // 不写库，由调用方写入 Chats.AITitle；消息不足时返回 ("", nil)。
 func TitleSummary(ctx context.Context, db *gorm.DB, chatID uint32) (string, error) {
-	return titleRequest(ctx, db, chatID, false)
+	return TitleSummaryFor(ctx, db, chatID, "")
+}
+
+// TitleSummaryFor 生成会话标题（指定工作区）。
+func TitleSummaryFor(ctx context.Context, db *gorm.DB, chatID uint32, root string) (string, error) {
+	return titleRequest(ctx, db, chatID, false, root)
 }
 
 // TitleSummaryFull 重生成会话标题（compress 后：完整对话输入）。
 // 不写库，由调用方写入 Chats.AITitle；无有效消息时返回 ("", nil)。
 func TitleSummaryFull(ctx context.Context, db *gorm.DB, chatID uint32) (string, error) {
-	return titleRequest(ctx, db, chatID, true)
+	return TitleSummaryFullFor(ctx, db, chatID, "")
+}
+
+// TitleSummaryFullFor 重生成会话标题（指定工作区）。
+func TitleSummaryFullFor(ctx context.Context, db *gorm.DB, chatID uint32, root string) (string, error) {
+	return titleRequest(ctx, db, chatID, true, root)
 }
 
 // titleRequest 发送标题生成请求并累加流式响应
-func titleRequest(ctx context.Context, db *gorm.DB, chatID uint32, full bool) (string, error) {
+func titleRequest(ctx context.Context, db *gorm.DB, chatID uint32, full bool, root string) (string, error) {
 	logger.Info("starting title generation for chatID=%d, full=%t", chatID, full)
 
 	var obj *structs.ChatCompletionRequest
 	var err error
 	if full {
-		obj, err = build.TitleFull(chatID, db)
+		obj, err = build.TitleFullFor(chatID, root, db)
 	} else {
-		obj, err = build.Title(chatID, db)
+		obj, err = build.TitleFor(chatID, root, db)
 	}
 	if err != nil {
 		return "", err
@@ -48,14 +58,15 @@ func titleRequest(ctx context.Context, db *gorm.DB, chatID uint32, full bool) (s
 	ctxn, cancel := context.WithTimeout(ctx, TitleTimeout)
 	defer cancel()
 
-	modelConfig, err := build.GetModelConfig(config.GlobalConfig.Agent.TitleModel)
+	cfg := config.For(root)
+	modelConfig, err := build.GetModelConfigFor(cfg, cfg.Agent.TitleModel)
 	if err != nil {
 		return "", err
 	}
 
 	// 获取模型信息
 	resp := strings.Builder{}
-	err = SimpleOpenAIRequest(ctxn, modelConfig.ProviderURL, modelConfig.ProviderKey, modelConfig.ModelID, *obj, mask.NewEngine(db), func(ret structs.ChatCompletionResponse) error {
+	err = SimpleOpenAIRequest(ctxn, modelConfig.ProviderURL, modelConfig.ProviderKey, modelConfig.ModelID, *obj, mask.NewEngineFor(db, cfg), func(ret structs.ChatCompletionResponse) error {
 		if len(ret.Choices) == 0 {
 			return nil
 		}

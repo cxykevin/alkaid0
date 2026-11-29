@@ -20,6 +20,11 @@ const titleWindowMessages = 50
 // Title 构建会话标题生成请求（首次生成：第一条用户请求 + 第一条 AI 响应）。
 // 消息不足时返回 (nil, nil)，调用方应跳过。
 func Title(chatID uint32, db *gorm.DB) (*reqStruct.ChatCompletionRequest, error) {
+	return TitleFor(chatID, "", db)
+}
+
+// TitleFor 构建会话标题生成请求（指定工作区）。
+func TitleFor(chatID uint32, root string, db *gorm.DB) (*reqStruct.ChatCompletionRequest, error) {
 	var userMsg, agentMsg structs.Messages
 	// 第一条用户请求：主线程消息（agent_id 为空或 NULL），排除空正文占位
 	if err := structs.OnActiveBranch(db, chatID).
@@ -39,12 +44,17 @@ func Title(chatID uint32, db *gorm.DB) (*reqStruct.ChatCompletionRequest, error)
 	return buildTitleRequest([]reqStruct.Message{
 		{Role: "user", Content: userMsg.Delta},
 		{Role: "assistant", Content: agentMsg.Delta},
-	}, loadGoalForRequest(db, chatID))
+	}, loadGoalForRequest(db, chatID), root)
 }
 
 // TitleFull 构建会话标题生成请求（compress 重生成：最近 titleWindowMessages 条对话消息）。
 // 无有效消息时返回 (nil, nil)，调用方应跳过。
 func TitleFull(chatID uint32, db *gorm.DB) (*reqStruct.ChatCompletionRequest, error) {
+	return TitleFullFor(chatID, "", db)
+}
+
+// TitleFullFor 构建会话标题生成请求（指定工作区）。
+func TitleFullFor(chatID uint32, root string, db *gorm.DB) (*reqStruct.ChatCompletionRequest, error) {
 	responseDeltaList := list.New()
 	// collected 统计已纳入窗口的对话消息条数；工具结果行不计数（见下）。
 	collected := 0
@@ -87,13 +97,14 @@ func TitleFull(chatID uint32, db *gorm.DB) (*reqStruct.ChatCompletionRequest, er
 	for j := responseDeltaList.Front(); j != nil; j = j.Next() {
 		messages = append(messages, j.Value.(reqStruct.Message))
 	}
-	return buildTitleRequest(messages, loadGoalForRequest(db, chatID))
+	return buildTitleRequest(messages, loadGoalForRequest(db, chatID), root)
 }
 
 // buildTitleRequest 组装标题生成请求：标题专用 system 提示词 + 对话消息 + 标题指令。
 // goal 非空时追加在 system 末尾（与摘要一致，不占最顶端）。
-func buildTitleRequest(dialogMessages []reqStruct.Message, goal string) (*reqStruct.ChatCompletionRequest, error) {
-	modelConfig, err := GetModelConfig(config.GlobalConfig.Agent.TitleModel)
+func buildTitleRequest(dialogMessages []reqStruct.Message, goal string, root string) (*reqStruct.ChatCompletionRequest, error) {
+	cfg := config.For(root)
+	modelConfig, err := GetModelConfigFor(cfg, cfg.Agent.TitleModel)
 	if err != nil {
 		return nil, err
 	}

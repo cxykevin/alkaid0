@@ -41,7 +41,7 @@ const (
 // cacheModelConfig 读取当前生效模型（EffectiveModelID：活跃子代理 > 会话 role >
 // LastModelID）的缓存倍率与保留分钟，取不到回退默认。
 func cacheModelConfig(session *structs.Chats) (float32, int32) {
-	cfg := config.GlobalConfigSafe()
+	cfg := config.For(session.Root)
 	if cfg == nil {
 		return cacheDefaultMultiplier, cacheDefaultRetention
 	}

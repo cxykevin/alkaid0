@@ -47,7 +47,7 @@ func applySessionRole(session *structs.Chats, tag string) error {
 		return fmt.Errorf("session is nil")
 	}
 	tag = strings.TrimSpace(tag)
-	cfg, err := agents.ResolveRole(tag)
+	cfg, err := agents.ResolveRoleFor(session.Root, tag)
 	if err != nil {
 		return err
 	}
@@ -72,7 +72,7 @@ func broadcastRoleConfigOptions(sessionID string, sess *structs.Chats) {
 	if sess == nil {
 		return
 	}
-	configOptions := buildConfigOptions(sess.EffectiveModelID(), sess.Role, sess.ReasoningEffort)
+	configOptions := buildConfigOptions(sess.Root, sess.EffectiveModelID(), sess.Role, sess.ReasoningEffort)
 	if err := broadcastSessionUpdate(sessionID, SessionUpdate{
 		SessionID: sessionID,
 		Update: SessionUpdateUpdate{
@@ -92,7 +92,7 @@ func RoleGet(req RoleGetRequest, _ func(string, any, *string) error, connID uint
 		return RoleGetResponse{}, err
 	}
 	if obj, ok := lookupSession(canonical); ok && obj.session != nil {
-		return RoleGetResponse{Role: obj.session.Role, Roles: agents.RoleOptions()}, nil
+		return RoleGetResponse{Role: obj.session.Role, Roles: agents.RoleOptionsFor(cwd)}, nil
 	}
 
 	db, err := loadDB(cwd)
@@ -107,7 +107,7 @@ func RoleGet(req RoleGetRequest, _ func(string, any, *string) error, connID uint
 	if sess.ID == 0 {
 		return RoleGetResponse{}, fmt.Errorf("session not found")
 	}
-	return RoleGetResponse{Role: sess.Role, Roles: agents.RoleOptions()}, nil
+	return RoleGetResponse{Role: sess.Role, Roles: agents.RoleOptionsFor(cwd)}, nil
 }
 
 // RoleSet 设置/清除会话角色。空 role = 清除。
@@ -120,7 +120,7 @@ func RoleSet(req RoleSetRequest, _ func(string, any, *string) error, connID uint
 	}
 	tag := strings.TrimSpace(req.Role)
 	// 先校验 tag（未知 / Internal 直接报错），冷热路径共用同一套规则。
-	if _, err := agents.ResolveRole(tag); err != nil {
+	if _, err := agents.ResolveRoleFor(cwd, tag); err != nil {
 		return RoleSetResponse{}, err
 	}
 
