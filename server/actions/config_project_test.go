@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/cxykevin/alkaid0/config"
@@ -62,8 +63,10 @@ func TestConfigProjectSetAndGet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat override: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("override perm = %04o, want 0600", perm)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("override perm = %04o, want 0600", perm)
+		}
 	}
 	if got := config.For(dir).ThemeID; got != 7 {
 		t.Fatalf("project ThemeID = %d", got)
