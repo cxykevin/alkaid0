@@ -68,6 +68,55 @@ func TestEnsureWorkspacePathDeniedComponent(t *testing.T) {
 	}
 }
 
+// TestEnsureWorkspacePathAllowingScratch .alkaid0 下只有临时目录（temp / temps）放行，
+// 其余内容、以及更深一层的 .alkaid0 仍然拒绝；严格版入口行为不变。
+func TestEnsureWorkspacePathAllowingScratch(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".alkaid0", "temp"), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+
+	allowed := []string{
+		filepath.Join(root, ".alkaid0", "temp"),
+		filepath.Join(root, ".alkaid0", "temp", "out.log"),
+		filepath.Join(root, ".alkaid0", "temp", "a", "b.txt"),
+		filepath.Join(root, ".alkaid0", "temps", "note.txt"),
+		filepath.Join(root, ".ALKAID0", "TEMP", "c.txt"),
+	}
+	for _, target := range allowed {
+		if err := EnsureWorkspacePathAllowingScratch(root, target); err != nil {
+			t.Errorf("EnsureWorkspacePathAllowingScratch(%q) = %v, want nil", target, err)
+		}
+	}
+
+	denied := []string{
+		filepath.Join(root, ".alkaid0"),
+		filepath.Join(root, ".alkaid0", "db.sqlite"),
+		filepath.Join(root, ".alkaid0", "MEMORY.md"),
+		filepath.Join(root, ".alkaid0", "skills", "demo", "SKILL.md"),
+		filepath.Join(root, ".alkaid0", "images", "x.png"),
+		// 名字以 temp 开头但不是临时目录
+		filepath.Join(root, ".alkaid0", "templates", "x.txt"),
+		// 临时目录里再套一层 .alkaid0：更深的受保护分量照常拦下
+		filepath.Join(root, ".alkaid0", "temp", ".alkaid0", "db.sqlite"),
+	}
+	for _, target := range denied {
+		err := EnsureWorkspacePathAllowingScratch(root, target)
+		if err == nil {
+			t.Errorf("EnsureWorkspacePathAllowingScratch(%q) = nil, want error", target)
+			continue
+		}
+		if !strings.Contains(err.Error(), ".alkaid0") {
+			t.Errorf("EnsureWorkspacePathAllowingScratch(%q) error = %v, want it to mention .alkaid0", target, err)
+		}
+	}
+
+	// 严格版入口（无临时目录例外）保持原语义
+	if err := EnsureWorkspacePath(root, filepath.Join(root, ".alkaid0", "temp", "out.log"), Alkaid0DirName); err == nil {
+		t.Error("EnsureWorkspacePath 不应放行 .alkaid0/temp")
+	}
+}
+
 // TestEnsureWorkspacePathSymlinkEscape 工作区内的符号链接指向工作区外时必须拒绝。
 func TestEnsureWorkspacePathSymlinkEscape(t *testing.T) {
 	root := t.TempDir()

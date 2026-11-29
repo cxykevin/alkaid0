@@ -564,8 +564,10 @@ func writeFile(session *structs.Chats, mp map[string]*any, cross []*any) (bool, 
 	// CheckPath 只做纯词法校验，挡不住工作区内的符号链接：os.ReadFile/os.WriteFile
 	// 会跟随链接，从而读写工作区之外的文件。这里再按"解析符号链接 + 保护 .alkaid0"
 	// 校验一次（与 fs RPC 的 validatePath 对齐；此前 edit 完全没有这一层）。
+	// .alkaid0 本身受保护，唯一例外是沙盒同样登记为可读写的临时目录
+	// （.alkaid0/temp、.alkaid0/temps）：AI 自己的中间产物要能用 edit 续写。
 	workspace := filepath.Join(session.Root, session.CurrentActivatePath)
-	if err := u.EnsureWorkspacePath(workspace, path, ".alkaid0"); err != nil {
+	if err := u.EnsureWorkspacePathAllowingScratch(workspace, path); err != nil {
 		boolx := false
 		success := any(boolx)
 		errMsg := any(err.Error())

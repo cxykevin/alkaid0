@@ -325,7 +325,9 @@ C:\ProgramData\alkaid0\config.json
 > 沙盒对文件系统的规则是：**全盘只读**，只有下列路径可写——工作区（会话激活目录）、系统临时目录、
 > Python venv、git 仓库的 `.git`（含 worktree 的 commondir）、工具与 shell 的运行时目录（`~/.config/gh`、
 > bash/zsh 历史等）。alkaid0 的配置目录与日志目录不可读写；工作区 `.alkaid0` 只能列出条目，
-> 其中 `skills`、`images` 只读，`temp` 可读写。需要突破这些限制时把 `run` 的 `sandbox` 置为 `false`，
+> 其中 `skills`、`images` 只读，`temp` 可读写。`temp` 是给 AI 用的临时目录：`read` / `edit` / `file`
+> 同样放行它（复数写法 `temps` 等价，存在时才放开），其余 `.alkaid0` 内容继续受保护。
+> 需要突破这些限制时把 `run` 的 `sandbox` 置为 `false`，
 > 或配置 `DisableSandbox`（全局 / Agent 级）与 `ALKAID0_DISABLE_SANDBOX=true`。
 
 ### 图片（Vision）

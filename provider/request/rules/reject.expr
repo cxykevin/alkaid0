@@ -13,5 +13,14 @@
         //    "CERTS\SERVER.PEM" 可以绕过。
         "(?i)(^|[\\\\/])(\\.env($|\\.)|\\.npmrc$|\\.pypirc$|\\.netrc$|\\.git-credentials$|\\.aws[\\\\/]credentials$|\\.kube[\\\\/]config$|\\.ssh[\\\\/]|id_rsa$|id_dsa$|id_ed25519$|authorized_keys$|known_hosts$|\\.alkaid0[\\\\/])|\\.(pem|key|crt|p12|pfx|der|jks|keystore)$",
         param(ToolCall, "path")
+    ) && !regex(
+        // .alkaid0 下的临时目录（temp / temps）对 AI 开放读写：沙盒里它本来就被登记为
+        // 可读写，read/edit/file 的路径校验也放行了；这里不能再自动拒绝，否则工具调用
+        // 会在审批层直接被打回。只排除紧跟 .alkaid0 的那一层 temp(s)，
+        // .alkaid0 的其它内容（会话库、MEMORY.md、技能链接、图片库、override）照旧拒绝。
+        // 锚定在路径开头：只放行工作区相对的 .alkaid0/temp（工具层禁止绝对路径与 ..），
+        // 嵌套目录里的 .alkaid0/temp 不是那个临时目录，仍然走上面的拒绝规则。
+        "(?i)^(\\./)?\\.alkaid0[\\\\/]temps?([\\\\/]|$)",
+        param(ToolCall, "path")
     )
 )

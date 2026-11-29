@@ -54,7 +54,9 @@ const (
 	alkaid0DirName = ".alkaid0"
 	alkaid0Skills  = "skills"
 	alkaid0Temp    = "temp"
-	alkaid0Images  = "images"
+	// alkaid0TempAlias 与 utils.Alkaid0ScratchDirs 的复数别名对应（不自动创建）。
+	alkaid0TempAlias = "temps"
+	alkaid0Images    = "images"
 	// alkaid0VenvName 与 terminal/pythonenv 的 venv 目录名一致。
 	alkaid0VenvName = "venv"
 	// skillsSourceDirClaude / skillsSourceDirAgents 工作区里技能定义所在的目录名
@@ -268,6 +270,12 @@ func (p *Policy) addWorkspaceAlkaid0(alk string) {
 	}
 	p.add(skills, AccessReadOnly)
 	p.add(temp, AccessReadWrite)
+	// temps 是 temp 的复数别名（AI 与历史脚本常这么写）：工具层对它同样放行
+	// （utils.Alkaid0ScratchDirs），沙盒里也要能写，否则 read/edit 写得进去、
+	// run 里却读不到。目录不存在时不登记，避免给每个工作区凭空建一个空目录。
+	if alias := filepath.Join(alk, alkaid0TempAlias); isRealDir(alias) {
+		p.add(alias, AccessReadWrite)
+	}
 	p.add(images, AccessReadOnly)
 }
 

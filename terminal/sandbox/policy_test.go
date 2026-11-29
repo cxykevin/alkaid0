@@ -170,6 +170,39 @@ func TestBuildPolicyRules(t *testing.T) {
 	}
 }
 
+// TestBuildPolicyAlkaid0ScratchAlias .alkaid0/temps 存在时与 temp 一样可读写；
+// 不存在时既不放开也不凭空创建（工具层的 utils.Alkaid0ScratchDirs 是同一口径）。
+func TestBuildPolicyAlkaid0ScratchAlias(t *testing.T) {
+	ws, sub, cfg, logs, _ := newPolicyFixture(t)
+	build := func() *Policy {
+		return buildPolicy(policyInput{
+			workDir:   sub,
+			workspace: ws,
+			tmpDir:    t.TempDir(),
+			configDir: cfg,
+			logDir:    logs,
+		})
+	}
+
+	alias := filepath.Join(ws, ".alkaid0", alkaid0TempAlias)
+	if _, err := os.Stat(alias); !os.IsNotExist(err) {
+		t.Fatalf("fixture 不应预建 .alkaid0/%s: %v", alkaid0TempAlias, err)
+	}
+	if got := build().AccessFor(filepath.Join(alias, "x")); got != AccessListOnly {
+		t.Errorf("不存在的 .alkaid0/%s 不应被放开，got %s", alkaid0TempAlias, got)
+	}
+	if _, err := os.Stat(alias); !os.IsNotExist(err) {
+		t.Errorf(".alkaid0/%s 不应被自动创建: %v", alkaid0TempAlias, err)
+	}
+
+	if err := os.MkdirAll(alias, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", alias, err)
+	}
+	if got := build().AccessFor(filepath.Join(alias, "x")); got != AccessReadWrite {
+		t.Errorf(".alkaid0/%s 存在时应可读写，got %s", alkaid0TempAlias, got)
+	}
+}
+
 // TestBuildPolicyGitDirs 验证 .git 目录与 worktree 的 commondir 被登记为可写。
 func TestBuildPolicyGitDirs(t *testing.T) {
 	if runtime.GOOS == "windows" {

@@ -424,7 +424,8 @@ func resolveWorkspacePath(workspace, p string, mustExist bool) (string, error) {
 		return "", err
 	}
 	abs := filepath.Join(workspace, rel)
-	if err := u.EnsureWorkspacePath(workspace, abs, ".alkaid0"); err != nil {
+	// .alkaid0 内只放行临时目录（temp / temps），与 read / edit / 沙盒同一口径。
+	if err := u.EnsureWorkspacePathAllowingScratch(workspace, abs); err != nil {
 		return "", err
 	}
 	if mustExist {

@@ -97,7 +97,7 @@ func saveImageFromPath(session *structs.Chats, nowpath, path string) (imagestore
 	}
 	path2 := filepath.Join(nowpath, path)
 	path2 = filepath.Clean(path2)
-	if err := u.EnsureWorkspacePath(nowpath, path2, ".alkaid0"); err != nil {
+	if err := u.EnsureWorkspacePathAllowingScratch(nowpath, path2); err != nil {
 		return imagestore.Image{}, "", err
 	}
 	data, err := os.ReadFile(path2)

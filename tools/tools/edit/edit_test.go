@@ -446,6 +446,31 @@ func TestWriteFile_RejectsSymlinkEscape(t *testing.T) {
 	}
 }
 
+// TestWriteFile_AllowsAlkaid0Scratch 验证 .alkaid0 下的临时目录（temp / temps）可写：
+// 沙盒里它们本来就是可读写的，edit 不能把 AI 自己的中间产物也挡在外面。
+func TestWriteFile_AllowsAlkaid0Scratch(t *testing.T) {
+	workspace := t.TempDir()
+	for _, dir := range []string{"temp", "temps"} {
+		if err := os.MkdirAll(filepath.Join(workspace, ".alkaid0", dir), 0o755); err != nil {
+			t.Fatalf("prepare .alkaid0/%s: %v", dir, err)
+		}
+	}
+	session := &structs.Chats{CurrentActivatePath: workspace}
+
+	for _, rel := range []string{".alkaid0/temp/note.txt", ".alkaid0/temps/note.txt"} {
+		mp := map[string]*any{"path": new(any(rel)), "target": new(any("")), "text": new(any("scratch"))}
+		_, _, ret, _ := writeFile(session, mp, nil)
+		v, ok := ret["success"]
+		if !ok || v == nil || !(*v).(bool) {
+			t.Fatalf("edit %q 应成功，实际结果: %v", rel, ret)
+		}
+		data, err := os.ReadFile(filepath.Join(workspace, filepath.FromSlash(rel)))
+		if err != nil || string(data) != "scratch\n" {
+			t.Errorf("edit %q 未写入期望内容: %q, %v", rel, data, err)
+		}
+	}
+}
+
 func TestWriteFile_RejectsAlkaid0Path(t *testing.T) {
 	workspace := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(workspace, ".alkaid0"), 0755); err != nil {
@@ -458,6 +483,18 @@ func TestWriteFile_RejectsAlkaid0Path(t *testing.T) {
 	assertEditFailed(t, ret)
 	if _, err := os.Stat(filepath.Join(workspace, ".alkaid0", "session.db")); err == nil {
 		t.Error("writing inside .alkaid0 must be rejected")
+	}
+
+	// 项目配置 override 同样必须被 AI 工具拒绝，且原内容保持不变。
+	overridePath := filepath.Join(workspace, ".alkaid0", "override.json")
+	if err := os.WriteFile(overridePath, []byte(`{"ThemeID":1}`), 0o600); err != nil {
+		t.Fatalf("prepare override: %v", err)
+	}
+	mp = map[string]*any{"path": new(any(".alkaid0/override.json")), "target": new(any("@all")), "text": new(any(`{"ThemeID":2}`))}
+	_, _, ret, _ = writeFile(session, mp, nil)
+	assertEditFailed(t, ret)
+	if data, _ := os.ReadFile(overridePath); string(data) != `{"ThemeID":1}` {
+		t.Fatalf(".alkaid0/override.json must not be writable by edit, got %q", string(data))
 	}
 }
 

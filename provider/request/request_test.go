@@ -996,6 +996,63 @@ func TestEvaluateApprovalRules_BuiltinReject_PathVariants(t *testing.T) {
 	}
 }
 
+// TestEvaluateApprovalRules_BuiltinReject_Alkaid0Scratch .alkaid0 下的临时目录
+// （temp / temps）对 AI 开放读写，不能被内置拒绝规则自动打回；
+// 其余 .alkaid0 内容（含同前缀的 templates、嵌套目录里的 .alkaid0）继续拒绝。
+func TestEvaluateApprovalRules_BuiltinReject_Alkaid0Scratch(t *testing.T) {
+	db := setupTestDB(t)
+	defer u.Unwrap(db.DB()).Close()
+
+	oldIgnore := config.GlobalConfig.Agent.IgnoreDefaultRules
+	defer func() { config.GlobalConfig.Agent.IgnoreDefaultRules = oldIgnore }()
+	config.GlobalConfig.Agent.IgnoreDefaultRules = false
+
+	session := &storageStructs.Chats{
+		ID: 1, DB: db,
+		CurrentAgentConfig: cfgStruct.AgentConfig{},
+	}
+	decide := func(name, path string) ApprovalDecision {
+		v := any(path)
+		res, err := EvaluateApprovalRules(session, []ToolCall{{
+			Name: name, ID: path,
+			Parameters: map[string]*any{"path": &v},
+		}})
+		if err != nil {
+			t.Fatalf("EvaluateApprovalRules(%s %q) error: %v", name, path, err)
+		}
+		return res.Decision
+	}
+
+	allowed := []string{
+		".alkaid0/temp/out.log",
+		".alkaid0/temps/out.log",
+		"./.alkaid0/temp/out.log",
+		`.alkaid0\temp\out.log`,
+		".alkaid0/temp",
+	}
+	for _, p := range allowed {
+		for _, name := range []string{"read", "edit"} {
+			if got := decide(name, p); got == DecisionRejected {
+				t.Errorf("%s %q 不应被内置拒绝规则打回，实际 %v", name, p, got)
+			}
+		}
+	}
+
+	denied := []string{
+		".alkaid0/templates/x.txt", // 同前缀但不是临时目录
+		".alkaid0/tempdata/x.txt",
+		".alkaid0/db.sqlite",
+		"sub/.alkaid0/temp/x.log", // 嵌套目录里的 .alkaid0 不是工作区临时目录
+	}
+	for _, p := range denied {
+		for _, name := range []string{"read", "edit"} {
+			if got := decide(name, p); got != DecisionRejected {
+				t.Errorf("%s %q 必须被拒绝，实际 %v", name, p, got)
+			}
+		}
+	}
+}
+
 // TestEvaluateApprovalRules_NilSession 测试空会话
 func TestEvaluateApprovalRules_NilSession(t *testing.T) {
 	result, _ := EvaluateApprovalRules(nil, []ToolCall{{Name: "test", ID: "1"}})
