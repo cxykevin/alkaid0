@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cxykevin/alkaid0-command-runner/pythonenv"
 	"github.com/cxykevin/alkaid0/config"
 	"github.com/cxykevin/alkaid0/server/apikey"
 	storageStructs "github.com/cxykevin/alkaid0/storage/structs"
-	"github.com/cxykevin/alkaid0/terminal/pythonenv"
 )
 
 // detectOpenAIImport 检测 Python 代码是否导入了 openai 模块。

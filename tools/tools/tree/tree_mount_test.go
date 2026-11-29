@@ -6,8 +6,8 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/cxykevin/alkaid0-command-runner/sandbox"
 	"github.com/cxykevin/alkaid0/storage/structs"
-	"github.com/cxykevin/alkaid0/terminal/sandbox"
 )
 
 // TestTreeScanReconcilesStaleMount 验证 tree 扫描会清理失效的挂载记录：

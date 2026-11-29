@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cxykevin/alkaid0-command-runner/sandbox"
 	"github.com/cxykevin/alkaid0/internal/shellutil"
 	"github.com/cxykevin/alkaid0/storage/structs"
-	"github.com/cxykevin/alkaid0/terminal/sandbox"
 )
 
 // JobState 后台命令执行任务的状态。

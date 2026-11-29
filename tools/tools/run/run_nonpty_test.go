@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cxykevin/alkaid0/terminal/sandbox"
+	"github.com/cxykevin/alkaid0-command-runner/sandbox"
 )
 
 // TestRunCmdNonPTYReturnsWhenDescendantHoldsPipe 回归：非 PTY 路径（type: python

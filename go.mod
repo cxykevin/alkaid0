@@ -4,6 +4,7 @@ go 1.27.3
 
 require (
 	github.com/BurntSushi/toml v1.6.0
+	github.com/cxykevin/alkaid0-command-runner v0.1.0
 	github.com/cxykevin/alkaid0-prompt-splitter v0.0.5
 	github.com/cxykevin/alkaid0-search-engine v0.0.4
 	github.com/cxykevin/feederback v0.0.0-20260804093139-1b929c4bcce5
@@ -17,7 +18,7 @@ require (
 	github.com/titanous/json5 v1.0.0
 	golang.org/x/image v0.41.0
 	golang.org/x/net v0.57.0
-	golang.org/x/sys v0.47.0
+	golang.org/x/sys v0.50.0
 	golang.org/x/text v0.40.0
 	gopkg.in/yaml.v3 v3.0.1
 	gorm.io/gorm v1.31.2

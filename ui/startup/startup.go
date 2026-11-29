@@ -12,6 +12,8 @@ import (
 
 	_ "embed" // embed logo
 
+	"github.com/cxykevin/alkaid0-command-runner/pythonenv"
+	"github.com/cxykevin/alkaid0-command-runner/sandbox"
 	"github.com/cxykevin/alkaid0/config"
 	"github.com/cxykevin/alkaid0/context/codebase"
 	"github.com/cxykevin/alkaid0/context/lsp"
@@ -25,7 +27,6 @@ import (
 	reqstructs "github.com/cxykevin/alkaid0/provider/request/structs"
 	"github.com/cxykevin/alkaid0/server"
 	"github.com/cxykevin/alkaid0/server/client/jsonrpc/connect"
-	"github.com/cxykevin/alkaid0/terminal/pythonenv"
 	"github.com/cxykevin/alkaid0/tools/index"
 	"github.com/cxykevin/alkaid0/tools/tools/fetch"
 	"github.com/cxykevin/alkaid0/tools/tools/search"
@@ -33,6 +34,16 @@ import (
 )
 
 const alkaid0IgnoreEntry = "\n# alkaid0\n.alkaid0/\n.alk_*\n"
+
+// 命令执行模块的宿主钩子：配置/日志目录对沙盒不可读写，挂载表沿用运行用户。
+func init() {
+	sandbox.ConfigPath = config.Path
+	sandbox.LogDir = log.Dir
+	sandbox.MountOwner = func() (string, string) {
+		cfg := config.GlobalConfigSafe()
+		return cfg.Agent.User, cfg.Agent.UserGroup
+	}
+}
 
 var logger = log.New("startup")
 
@@ -131,7 +142,7 @@ func Startup() {
 		}
 	}
 	// 异步初始化 Python venv，不阻塞启动
-	pythonenv.InitializeAsync(config.GlobalConfig.Python, config.Path())
+	pythonenv.InitializeAsync(pythonenv.Config{Path: config.GlobalConfig.Python.Path, Source: config.GlobalConfig.Python.Source}, config.Path())
 	log.Load()
 	if os.Getenv("ALKAID0_DEBUG") != "true" {
 		defer log.SolvePanic()

@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cxykevin/alkaid0-command-runner/sandbox"
 	"github.com/cxykevin/alkaid0/storage/structs"
-	"github.com/cxykevin/alkaid0/terminal/sandbox"
 	_ "github.com/cxykevin/alkaid0/tools/tools/task" // 注册 @task 虚拟内容提供者
 	"github.com/cxykevin/alkaid0/tools/tools/trace"
 )

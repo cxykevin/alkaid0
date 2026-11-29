@@ -5,7 +5,7 @@ package run
 import (
 	"os"
 
-	"github.com/cxykevin/alkaid0/terminal/pty"
+	"github.com/cxykevin/alkaid0-command-runner/pty"
 )
 
 // openPTYForCmd 在 Unix 上创建 PTY，返回主端和从端文件描述符

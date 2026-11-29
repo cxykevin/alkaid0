@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cxykevin/alkaid0-command-runner/pythonenv"
 	cfgstructs "github.com/cxykevin/alkaid0/config/structs"
-	"github.com/cxykevin/alkaid0/terminal/pythonenv"
 )
 
 func TestPythonVenvInitialization(t *testing.T) {
@@ -36,7 +36,7 @@ func TestPythonVenvInitialization(t *testing.T) {
 	defer cancel()
 
 	// 初始化 venv 并安装 ipython、openai
-	if err := pythonenv.Initialize(ctx, cfg, configPath); err != nil {
+	if err := pythonenv.Initialize(ctx, pythonenv.Config{Path: cfg.Path, Source: cfg.Source}, configPath); err != nil {
 		t.Fatalf("Initialize failed: %v", err)
 	}
 
@@ -104,7 +104,7 @@ func TestPythonVenvPackageInstallation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	if err := pythonenv.Initialize(ctx, cfg, configPath); err != nil {
+	if err := pythonenv.Initialize(ctx, pythonenv.Config{Path: cfg.Path, Source: cfg.Source}, configPath); err != nil {
 		t.Fatalf("Initialize failed: %v", err)
 	}
 
@@ -185,7 +185,7 @@ func TestPythonVenvWithCustomSource(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	if err := pythonenv.Initialize(ctx, cfg, configPath); err != nil {
+	if err := pythonenv.Initialize(ctx, pythonenv.Config{Path: cfg.Path, Source: cfg.Source}, configPath); err != nil {
 		t.Fatalf("Initialize with custom source failed: %v", err)
 	}
 

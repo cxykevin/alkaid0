@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cxykevin/alkaid0-command-runner/pythonenv"
+	"github.com/cxykevin/alkaid0-command-runner/sandbox"
 	"github.com/cxykevin/alkaid0/config"
 	cfgStructs "github.com/cxykevin/alkaid0/config/structs"
 	"github.com/cxykevin/alkaid0/server/apikey"
 	"github.com/cxykevin/alkaid0/storage/structs"
-	"github.com/cxykevin/alkaid0/terminal/pythonenv"
-	"github.com/cxykevin/alkaid0/terminal/sandbox"
 	"github.com/cxykevin/alkaid0/tools/tools/trace"
 )
 

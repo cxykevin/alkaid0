@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cxykevin/alkaid0-command-runner/pythonenv"
+	"github.com/cxykevin/alkaid0-command-runner/sandbox"
 	"github.com/cxykevin/alkaid0/config"
 	"github.com/cxykevin/alkaid0/internal/shellutil"
 	"github.com/cxykevin/alkaid0/library/json"
@@ -19,8 +21,6 @@ import (
 	"github.com/cxykevin/alkaid0/prompts"
 	"github.com/cxykevin/alkaid0/provider/parser"
 	"github.com/cxykevin/alkaid0/storage/structs"
-	"github.com/cxykevin/alkaid0/terminal/pythonenv"
-	"github.com/cxykevin/alkaid0/terminal/sandbox"
 	"github.com/cxykevin/alkaid0/tools/actions"
 	"github.com/cxykevin/alkaid0/tools/index"
 	"github.com/cxykevin/alkaid0/tools/toolobj"

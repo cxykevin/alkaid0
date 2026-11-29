@@ -18,7 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/cxykevin/alkaid0/terminal/sandbox"
+	"github.com/cxykevin/alkaid0/internal/sandboxutil"
 	_ "golang.org/x/image/bmp" // register BMP decoder
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp" // register WebP decoder
@@ -117,7 +117,7 @@ func Save(workspace string, data []byte, maxDim int) (Image, error) {
 	}
 	rel := path.Join(Dir, hashHex+ext)
 	abs := filepath.Join(absWorkspace, filepath.FromSlash(rel))
-	if err := sandbox.MkdirAllConfigured(filepath.Dir(abs), 0o755); err != nil {
+	if err := sandboxutil.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return Image{}, fmt.Errorf("create image directory: %w", err)
 	}
 	if err := writeFileAtomic(abs, stored); err != nil {
@@ -502,7 +502,7 @@ func writeFileAtomic(abs string, data []byte) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	sandbox.ApplyConfiguredFileOwner(tmp)
+	sandboxutil.ApplyFileOwner(tmp)
 	if err := os.Rename(tmp, abs); err != nil {
 		// Windows cannot replace an existing file; a concurrent writer won.
 		if _, statErr := os.Stat(abs); statErr == nil {

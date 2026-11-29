@@ -22,12 +22,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cxykevin/alkaid0-command-runner/sandbox"
 	"github.com/cxykevin/alkaid0/internal/imagestore"
+	"github.com/cxykevin/alkaid0/internal/sandboxutil"
 	"github.com/cxykevin/alkaid0/log"
 	"github.com/cxykevin/alkaid0/provider/parser"
 	"github.com/cxykevin/alkaid0/skill"
 	"github.com/cxykevin/alkaid0/storage/structs"
-	"github.com/cxykevin/alkaid0/terminal/sandbox"
 	"github.com/cxykevin/alkaid0/tools/actions"
 	"github.com/cxykevin/alkaid0/tools/index"
 	"github.com/cxykevin/alkaid0/tools/toolobj"
@@ -327,7 +328,7 @@ func runFile(session *structs.Chats, args map[string]*any, cross []*any) (bool, 
 		if err := ios.CopyWithProgress(srcAbs, dstAbs, prog.report); err != nil {
 			return fail(cross, "failed to copy file: "+err.Error())
 		}
-		sandbox.ApplyConfiguredFileOwner(dstAbs)
+		sandboxutil.ApplyFileOwner(dstAbs)
 		logger.Info("file copy %s -> %s (%d bytes) in ID=%d", src, dst, srcInfo.Size(), session.ID)
 		return successResult(cross, op, src, dst, "copied", srcInfo.Size())
 
@@ -540,7 +541,7 @@ func writeBinaryFile(path string, data []byte) error {
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return err
 	}
-	sandbox.ApplyConfiguredFileOwner(path)
+	sandboxutil.ApplyFileOwner(path)
 	return nil
 }
 
@@ -551,7 +552,7 @@ func writeTextFile(path, content string) error {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		return err
 	}
-	sandbox.ApplyConfiguredFileOwner(path)
+	sandboxutil.ApplyFileOwner(path)
 	return nil
 }
 
@@ -579,7 +580,7 @@ func movePath(srcAbs, dstAbs string, info os.FileInfo, prog *progressReporter) e
 		if copyErr := ios.CopyWithProgress(srcAbs, dstAbs, prog.report); copyErr != nil {
 			return fmt.Errorf("rename failed (%v), copy fallback failed: %v", err, copyErr)
 		}
-		sandbox.ApplyConfiguredFileOwner(dstAbs)
+		sandboxutil.ApplyFileOwner(dstAbs)
 		if rmErr := os.RemoveAll(srcAbs); rmErr != nil {
 			return fmt.Errorf("copied to destination but failed to remove source: %w", rmErr)
 		}

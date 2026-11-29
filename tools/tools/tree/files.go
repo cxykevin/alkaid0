@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cxykevin/alkaid0/terminal/sandbox"
+	"github.com/cxykevin/alkaid0/internal/sandboxutil"
 	"github.com/cxykevin/alkaid0/tools/tools/tree/ios"
 	u "github.com/cxykevin/alkaid0/utils"
 	"regexp"
@@ -861,7 +861,7 @@ func solveDiffTask(path string, diff []Diff) error {
 		switch d.Type {
 		case DiffStatusCreateDir:
 			// 新建目录的属主与终端任务的运行用户一致（配置 Agent.User / Agent.UserGroup）
-			err := sandbox.MkdirAllConfigured(filepath.Join(path, d.Target), permission)
+			err := sandboxutil.MkdirAll(filepath.Join(path, d.Target), permission)
 			if err != nil {
 				return err
 			}
@@ -872,14 +872,14 @@ func solveDiffTask(path string, diff []Diff) error {
 			if err != nil {
 				return err
 			}
-			sandbox.ApplyConfiguredFileOwner(target)
+			sandboxutil.ApplyFileOwner(target)
 		case DiffStatusCopy:
 			target := filepath.Join(path, d.Target)
 			err := ios.Copy(filepath.Join(path, d.Origin), target)
 			if err != nil {
 				return err
 			}
-			sandbox.ApplyConfiguredFileOwner(target)
+			sandboxutil.ApplyFileOwner(target)
 		case DiffStatusDelete:
 			err := os.RemoveAll(filepath.Join(path, d.Target))
 			if err != nil {

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cxykevin/alkaid0-command-runner/pythonenv"
+	"github.com/cxykevin/alkaid0-command-runner/sandbox"
 	cfgstructs "github.com/cxykevin/alkaid0/config/structs"
-	"github.com/cxykevin/alkaid0/terminal/pythonenv"
-	"github.com/cxykevin/alkaid0/terminal/sandbox"
 )
 
 // setupTestVenv 初始化测试用的 Python venv（如果尚未初始化）
@@ -42,7 +42,7 @@ func setupTestVenv(t *testing.T) string {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 
-		if err := pythonenv.Initialize(ctx, cfg, tmpConfigPath); err != nil {
+		if err := pythonenv.Initialize(ctx, pythonenv.Config{Path: cfg.Path, Source: cfg.Source}, tmpConfigPath); err != nil {
 			t.Fatalf("pythonenv.Initialize failed: %v", err)
 		}
 	} else {
