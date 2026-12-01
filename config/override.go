@@ -44,9 +44,15 @@ type OverrideStatus struct {
 
 type overrideSignature struct {
 	exists bool
+	// mod / size / mode 是廉价的快速判据；sum 是文件内容指纹。
+	// 只靠 mtime 不够：部分文件系统的时间戳粒度很粗（Windows 的文件时间来自系统时钟，
+	// 默认时钟中断约 15.6ms；FAT 与部分网络挂载可达 2s），同尺寸改写可能得到完全相同的
+	// mtime+size，缓存就再也看不到新内容。覆盖文件有 1 MiB 上限，直接对内容取指纹。
 	mod    int64
 	size   int64
 	mode   os.FileMode
+	sum    uint64
+	hashed bool
 }
 
 type overrideCacheEntry struct {
@@ -169,12 +175,38 @@ func overrideFileSignature(path string) overrideSignature {
 	if err != nil {
 		return overrideSignature{}
 	}
-	return overrideSignature{
+	sig := overrideSignature{
 		exists: true,
 		mod:    info.ModTime().UnixNano(),
 		size:   info.Size(),
 		mode:   info.Mode(),
 	}
+	// 内容指纹：只在「普通文件 + 体积在上限内」时计算。读不到（权限、符号链接）时保持
+	// hashed=false，此时仍退回 mtime+size 判据，真正的错误由 buildWorkspaceConfig 报告。
+	if info.Mode().IsRegular() && info.Size() <= maxOverrideSize {
+		if data, err := os.ReadFile(path); err == nil {
+			sig.sum = overrideContentSum(data)
+			sig.hashed = true
+		}
+	}
+	return sig
+}
+
+// overrideContentSum 计算覆盖文件内容指纹（FNV-1a，无分配）。
+//
+// 覆盖文件很小（上限 1 MiB），取指纹比只靠 mtime+size 可靠：粗粒度时间戳的文件系统上
+// 同尺寸改写会得到完全相同的签名。每次 For() 多读一个小文件，代价可忽略。
+func overrideContentSum(data []byte) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	sum := uint64(offset64)
+	for _, b := range data {
+		sum ^= uint64(b)
+		sum *= prime64
+	}
+	return sum
 }
 
 func buildWorkspaceConfig(base *structs.Config, path string, sig overrideSignature) (*structs.Config, OverrideStatus) {

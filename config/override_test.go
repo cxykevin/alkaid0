@@ -111,6 +111,30 @@ func TestForCacheInvalidatesOnFileChange(t *testing.T) {
 	}
 }
 
+// TestForCacheDetectsSameTimestampRewrite 覆盖粗粒度时间戳文件系统上的改写：
+// 内容变了但 mtime、size、mode 全都没变，仅靠 mtime+size 的签名无法发现变化。
+func TestForCacheDetectsSameTimestampRewrite(t *testing.T) {
+	setupOverrideBase(t)
+	dir := t.TempDir()
+	path := writeOverride(t, dir, `{"Model":{"DefaultModelID":1}}`, 0o600)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat override: %v", err)
+	}
+	if got := For(dir).Model.DefaultModelID; got != 1 {
+		t.Fatalf("first override DefaultModelID = %d", got)
+	}
+
+	writeOverride(t, dir, `{"Model":{"DefaultModelID":2}}`, 0o600)
+	// 还原 mtime，模拟 Windows/FAT/网络挂载上「同一时间戳内改写」的情形。
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	if got := For(dir).Model.DefaultModelID; got != 2 {
+		t.Fatalf("cache kept stale config after same-timestamp rewrite, DefaultModelID = %d", got)
+	}
+}
+
 func TestForCacheInvalidatesOnGlobalSwap(t *testing.T) {
 	setupOverrideBase(t)
 	dir := t.TempDir()
