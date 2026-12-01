@@ -15,9 +15,13 @@ Make an HTTP request to a remote URL and save the response in a temporary read-o
 #### Return value
 
 - `success`: `true` when an HTTP response was received, including 4xx/5xx; `false` for request, DNS, TLS, timeout, body-read, or storage errors.
-- `path`: The read-only `@temp/fetch/...` object containing request metadata, status, and raw content or the summary. Use `read` on this path to inspect it.
+- `path`: The read-only `@temp/fetch/...` object containing request metadata, status, and raw content or the summary. Use `read` on this path to inspect it; when the response is large, prefer copying it into the workspace with `file` (`src` = this path) and reading/searching that file instead. For binary responses the path is a real file under `.alkaid0/temp/fetch/` (not `@temp/...`) — copy it into the workspace with `file` and inspect it with `run` (`file`, `xxd`, `strings`), because `read` cannot display binary content.
 - `status_code`: HTTP status code when a response was received.
-- `truncated`: Present as `true` when the raw body exceeded 64 KiB and was truncated before optional summarization.
+- `truncated`: Present as `true` when the raw body exceeded the temp-object budget (64 KiB, request metadata included) and was truncated before optional summarization.
+- `binary`: Present as `true` when the body is binary (not text). Binary bodies up to 256 KiB are saved as a real file and returned in `path`; larger ones are not saved (`too_large: true`) and you should use another method (e.g. `run` with curl/wget).
+- `size`: Byte length of the saved binary body (only for binary responses that were saved).
+- `too_large`: Present as `true` when a binary body exceeded the 256 KiB limit and was not saved.
+- `message`: Hint describing whether the stored copy is complete and how to get the full content.
 - `error`: Present when `success` is `false`.
 
 An HTTP error status is not a transport failure: inspect `status_code` and the body before deciding what to do next. A summary failure falls back to the raw response when possible.

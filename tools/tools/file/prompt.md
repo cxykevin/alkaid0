@@ -5,7 +5,7 @@ Move, copy, link or mount a file or directory. For `move`, `copy` and `link`, `s
 #### Parameters
 
 - `type` (string, required): `"move"`, `"copy"`, `"link"` or `"mount"`.
-- `src` (string, required): Source path, or a virtual object such as `@task`, `@memory`, `@memory/global`, `@tree`, `@cron`, `@agents`, `@docs/...` or `@history/{session_id}`. `@image/{id}` copies the stored image bytes verbatim (binary, no text conversion). When `src` is a virtual object, its current text content is written to `dst` (move and copy behave the same; there is nothing to delete). For `mount`, `src` must be an absolute directory path (`/home/user/data`, `C:\data`) and describes the directory to expose inside the workspace.
+- `src` (string, required): Source path, or a virtual object such as `@task`, `@memory`, `@memory/global`, `@tree`, `@cron`, `@agents`, `@docs/...`, `@history/{session_id}` or a `@temp/...` temporary object (run/fetch output). `@image/{id}` copies the stored image bytes verbatim (binary, no text conversion). When `src` is a virtual object, its current text content is written to `dst` (move and copy behave the same; there is nothing to delete). For `mount`, `src` must be an absolute directory path (`/home/user/data`, `C:\data`) and describes the directory to expose inside the workspace.
 - `dst` (string, required): Destination path. For `move` only, `@trash` deletes `src`. `@temp/run/<id>` writes the entire source file to that running terminal's stdin without sending EOF. `dst` cannot be a virtual object. For `mount`, `dst` may only contain letters, digits and underscores.
 
 #### Semantics
@@ -27,5 +27,6 @@ Overwriting an existing file is allowed for `move` and `copy`; copying or moving
 - Delete: `{"type":"move","src":"old.log","dst":"@trash"}`
 - Send a file to a running terminal: `{"type":"copy","src":"logs/output.txt","dst":"@temp/run/1"}`
 - Write @task to a file: `{"type":"copy","src":"@task","dst":"TASK.md"}`
+- Save a run/fetch temporary object as a workspace file: `{"type":"copy","src":"@temp/run/3","dst":"out.txt"}`
 - Symlink: `{"type":"link","src":"node_modules/pkg","dst":"pkg"}`
 - Mount an outside directory as `data.alkmount`: `{"type":"mount","src":"/mnt/datasets","dst":"data"}`

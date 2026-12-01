@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"text/template"
+	"unicode/utf8"
 
 	"github.com/cxykevin/alkaid0/log"
 	"github.com/cxykevin/alkaid0/prompts"
@@ -41,6 +42,28 @@ const MaxFileLine = 10000
 
 // MaxFileSize 最大文件大小
 const MaxFileSize = 256 * 1024 // 256KB
+
+// TempObjectMaxBytes 临时对象（@temp/*）入库内容上限（字节）。
+// 超出上限时只保留尾部并加 "(omitted)" 前缀。给 AI 的工具结果仍是原来的短预览
+// （run 的 maxRunOutputChars、fetch 的 path），需要全文时由 AI 用 file 工具把
+// 临时对象转存成工作区文件后 read。
+const TempObjectMaxBytes = 64 * 1024 // 64KiB
+
+// truncateTempContent 按 TempObjectMaxBytes 截断临时对象内容（保留尾部）。
+// 尾部起点落在多字节 UTF-8 字符中间时向前对齐，避免把字符劈成两半。
+func truncateTempContent(content string) string {
+	if len(content) <= TempObjectMaxBytes {
+		return content
+	}
+	cut := content[len(content)-TempObjectMaxBytes:]
+	for len(cut) > 0 {
+		if r, size := utf8.DecodeRuneInString(cut); r != utf8.RuneError || size > 1 {
+			break
+		}
+		cut = cut[1:]
+	}
+	return "(omitted)\n" + cut
+}
 
 func init() {
 	traceTempate = prompts.Load("tools:trace:trace", tracePrompt)
@@ -890,6 +913,24 @@ func IsProviderPath(path string) bool {
 	return isProviderContentPath(path) || isDocsPath(path)
 }
 
+// TempObjectContent 读取 @temp/* 临时对象当前的入库内容（可能已被
+// TempObjectMaxBytes 截断），供 file 工具把它转存成工作区文件。
+// 对象不存在或内容为空时返回 ok=false。
+func TempObjectContent(session *structs.Chats, path string) (string, bool) {
+	vpath, ok := strings.CutPrefix(path, "@temp/")
+	if !ok || session == nil || session.DB == nil || vpath == "" {
+		return "", false
+	}
+	var fileObj structs.ReferFiles
+	if err := session.DB.Where("chat_id = ?", session.ID).Where("path = ?", vpath).First(&fileObj).Error; err != nil {
+		return "", false
+	}
+	if fileObj.Content == "" {
+		return "", false
+	}
+	return fileObj.Content, true
+}
+
 // readTraceFileContent 读取被追踪文件的原始内容
 // （虚拟对象走提供者、@docs 读快照、@temp 读 ReferFiles、普通文件读磁盘），
 // 返回编码转换后的字符串内容；失败返回 ok=false。
@@ -1424,10 +1465,8 @@ func AddTempObject(session *structs.Chats, path string, content string, ro bool)
 	if isDocsPath(path) || strings.HasPrefix(path, "@docs") {
 		return errors.New("@docs paths are read-only and cannot be stored")
 	}
-	// 截取内容末尾 MaxFileLine 行，避免临时对象超过 trace 注入上限。
-	if ln := len(strings.Split(content, "\n")); ln > MaxFileLine {
-		content = "(omitted)\n" + strings.Join(strings.Split(content, "\n")[ln-(MaxFileLine-2):], "\n")
-	}
+	// 入库内容按字节截断到 TempObjectMaxBytes，避免临时对象无上限膨胀。
+	content = truncateTempContent(content)
 	err := session.DB.Create(structs.ReferFiles{
 		ChatID:   session.ID,
 		Path:     path,
@@ -1503,10 +1542,8 @@ func UpdateTempObject(session *structs.Chats, path string, content string) error
 	if isDocsPath(path) || strings.HasPrefix(path, "@docs") {
 		return errors.New("@docs paths are read-only and cannot be stored")
 	}
-	// 截取ctn后2000行（与 AddTempObject 保持一致）
-	if ln := len(strings.Split(content, "\n")); ln > 2000 {
-		content = "(omitted)\n" + strings.Join(strings.Split(content, "\n")[ln-1998:], "\n")
-	}
+	// 与 AddTempObject 保持一致：按字节截断到 TempObjectMaxBytes
+	content = truncateTempContent(content)
 	err := session.DB.Model(&structs.ReferFiles{}).
 		Where("chat_id = ? AND path = ?", session.ID, path).
 		Update("content", content).Error

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/cxykevin/alkaid0-command-runner/sandbox"
+	"github.com/cxykevin/alkaid0/storage"
 	"github.com/cxykevin/alkaid0/storage/structs"
 	_ "github.com/cxykevin/alkaid0/tools/tools/task" // 注册 @task 虚拟内容提供者
 	"github.com/cxykevin/alkaid0/tools/tools/trace"
@@ -246,6 +247,48 @@ func TestVirtualSourceWritesFile(t *testing.T) {
 	if got := readFile(t, filepath.Join(dir, "out", "m.txt")); got != "virtual payload\n" {
 		t.Fatalf("virtual move output = %q", got)
 	}
+}
+
+// TestTempObjectSource 验证 @temp/*（run/fetch 的输出）可以作为文本源转存成工作区文件。
+func TestTempObjectSource(t *testing.T) {
+	s, dir := newSession(t)
+	db, err := storage.InitDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		sqlDB, _ := db.DB()
+		sqlDB.Close()
+	})
+	chat := &structs.Chats{}
+	if err := db.Create(chat).Error; err != nil {
+		t.Fatal(err)
+	}
+	s.ID = chat.ID
+	s.DB = db
+	if err := db.Create(&structs.ReferFiles{
+		ChatID:   chat.ID,
+		Path:     "run/7",
+		Content:  "line1\nline2\n",
+		ReadOnly: true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	res := run(t, s, map[string]any{"type": "copy", "src": "@temp/run/7", "dst": "out.txt"})
+	wantOK(t, res)
+	if got := readFile(t, filepath.Join(dir, "out.txt")); got != "line1\nline2\n" {
+		t.Fatalf("@temp output = %q", got)
+	}
+
+	// 不存在的临时对象
+	wantErr(t, run(t, s, map[string]any{"type": "copy", "src": "@temp/run/404", "dst": "missing.txt"}), "empty or unavailable")
+
+	// 临时对象没有实体可删，move @trash 不允许
+	wantErr(t, run(t, s, map[string]any{"type": "move", "src": "@temp/run/7", "dst": "@trash"}), "virtual source")
+
+	// link/mount 不接受临时对象
+	wantErr(t, run(t, s, map[string]any{"type": "link", "src": "@temp/run/7", "dst": "link.txt"}), "does not support a virtual source path")
 }
 
 func TestVirtualTaskSource(t *testing.T) {

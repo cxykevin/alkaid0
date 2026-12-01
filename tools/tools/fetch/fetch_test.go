@@ -1,12 +1,15 @@
 package fetch
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -16,6 +19,7 @@ import (
 	"github.com/cxykevin/alkaid0/product"
 	"github.com/cxykevin/alkaid0/storage"
 	"github.com/cxykevin/alkaid0/storage/structs"
+	"github.com/cxykevin/alkaid0/tools/tools/trace"
 )
 
 func strPtr(s string) *any {
@@ -322,12 +326,168 @@ func TestFetchTruncate(t *testing.T) {
 		t.Errorf("expected truncated=true, got %v", *tr)
 	}
 
+	// 头部也计入临时对象预算：总长不得超过上限，且头部与 body 开头都要保留
 	content := fetchTempContent(t, session)
-	if len(content) > maxBodyBytes+2048 {
-		t.Errorf("temp content should be bounded, got %d bytes", len(content))
+	if len(content) > maxBodyBytes {
+		t.Errorf("temp content should be bounded by %d bytes, got %d", maxBodyBytes, len(content))
+	}
+	if !strings.HasPrefix(content, "[fetch] GET ") || !strings.Contains(content, "Status: 200") {
+		t.Errorf("temp content should keep the request header, got %q", content[:64])
 	}
 	if !strings.Contains(content, big[:64]) {
 		t.Error("temp content should contain the head of the body")
+	}
+	// 被截断时提示应说明只存了前一段，不再引导转存
+	msgAny, ok := res["message"]
+	if !ok || msgAny == nil {
+		t.Fatal("expected message hint in result")
+	}
+	msg, ok := (*msgAny).(string)
+	if !ok || !strings.Contains(msg, "truncated") || !strings.Contains(msg, "another method") {
+		t.Errorf("message should mention truncation and suggest another method, got %v", *msgAny)
+	}
+}
+
+// TestFetchBinarySavesFile 验证二进制响应在 256KiB 以内时落到工作区临时目录，
+// 并提示 AI 用 file 转存（二进制不能进文本临时对象）。
+func TestFetchBinarySavesFile(t *testing.T) {
+	payload := []byte{0x00, 0x01, 0x02, 0xff, 0xfe, 'a', 'b', 0x00}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Write(payload)
+	}))
+	defer srv.Close()
+
+	session := newTestSession(t)
+	session.Root = t.TempDir()
+	mp := map[string]*any{
+		"method": strPtr("GET"),
+		"url":    strPtr(srv.URL),
+		"_id":    strPtr("bin1"),
+	}
+	pass, _, res, _ := fetchURL(session, mp, []*any{})
+	if pass {
+		t.Fatal("expected pass=false (result final)")
+	}
+	if v, _ := (*res["success"]).(bool); !v {
+		t.Fatalf("expected success=true, got %v", res)
+	}
+	if v, _ := (*res["binary"]).(bool); !v {
+		t.Fatalf("expected binary=true, got %v", res)
+	}
+	if got, _ := (*res["size"]).(int); got != len(payload) {
+		t.Errorf("size = %v, want %d", res["size"], len(payload))
+	}
+
+	pp, ok := res["path"]
+	if !ok || pp == nil {
+		t.Fatalf("binary response should carry a path, got %v", res)
+	}
+	rel, _ := (*pp).(string)
+	if !strings.HasPrefix(rel, ".alkaid0/temp/fetch/") {
+		t.Fatalf("path should point into .alkaid0/temp/fetch, got %q", rel)
+	}
+	got, err := os.ReadFile(filepath.Join(session.Root, filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatalf("binary file not written: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Errorf("binary file content mismatch: %v", got)
+	}
+
+	msgAny, ok := res["message"]
+	if !ok || msgAny == nil {
+		t.Fatal("expected message hint in result")
+	}
+	msg, _ := (*msgAny).(string)
+	if !strings.Contains(msg, `"type":"copy"`) || !strings.Contains(msg, rel) {
+		t.Errorf("message should guide file copy of %q, got %q", rel, msg)
+	}
+
+	// 二进制不入 ReferFiles 文本临时对象
+	var count int64
+	if err := session.DB.Model(&structs.ReferFiles{}).Where("chat_id = ?", session.ID).Count(&count).Error; err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Errorf("binary response should not be stored as a text temp object, got %d rows", count)
+	}
+}
+
+// TestFetchBinaryTooLarge 验证超过 256KiB 的二进制响应不落盘，只提示换用其它方法。
+func TestFetchBinaryTooLarge(t *testing.T) {
+	payload := bytes.Repeat([]byte{0x00}, trace.MaxFileSize+1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Write(payload)
+	}))
+	defer srv.Close()
+
+	session := newTestSession(t)
+	session.Root = t.TempDir()
+	mp := map[string]*any{
+		"method": strPtr("GET"),
+		"url":    strPtr(srv.URL),
+		"_id":    strPtr("bin2"),
+	}
+	pass, _, res, _ := fetchURL(session, mp, []*any{})
+	if pass {
+		t.Fatal("expected pass=false (result final)")
+	}
+	if v, _ := (*res["success"]).(bool); !v {
+		t.Fatalf("expected success=true, got %v", res)
+	}
+	if v, _ := (*res["binary"]).(bool); !v {
+		t.Fatalf("expected binary=true, got %v", res)
+	}
+	if v, _ := (*res["too_large"]).(bool); !v {
+		t.Fatalf("expected too_large=true, got %v", res)
+	}
+	if p, ok := res["path"]; ok && p != nil {
+		t.Errorf("oversized binary must not be saved, got path %v", *p)
+	}
+	msgAny, ok := res["message"]
+	if !ok || msgAny == nil {
+		t.Fatal("expected message hint in result")
+	}
+	msg, _ := (*msgAny).(string)
+	if !strings.Contains(msg, "another method") {
+		t.Errorf("message should suggest another method, got %q", msg)
+	}
+	if _, err := os.Stat(filepath.Join(session.Root, ".alkaid0", "temp", "fetch")); !os.IsNotExist(err) {
+		t.Errorf("oversized binary should not create files, stat err = %v", err)
+	}
+}
+
+func TestFetchMessageGuidesFileCopy(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("small body"))
+	}))
+	defer srv.Close()
+
+	session := newTestSession(t)
+	mp := map[string]*any{
+		"method": strPtr("GET"),
+		"url":    strPtr(srv.URL),
+		"_id":    strPtr("t8"),
+	}
+	pass, _, res, _ := fetchURL(session, mp, []*any{})
+	assertSuccessPath(t, pass, res)
+
+	msgAny, ok := res["message"]
+	if !ok || msgAny == nil {
+		t.Fatal("expected message hint in result")
+	}
+	msg, ok := (*msgAny).(string)
+	if !ok {
+		t.Fatalf("message should be a string, got %T", *msgAny)
+	}
+	// 内容完整时引导 AI 用 file 工具转存成工作区文件再 read
+	if !strings.Contains(msg, `"type":"copy"`) || !strings.Contains(msg, "@temp/fetch/") {
+		t.Errorf("message should guide file copy for complete content, got %q", msg)
+	}
+	if strings.Contains(msg, "truncated") {
+		t.Errorf("complete content should not be reported as truncated, got %q", msg)
 	}
 }
 

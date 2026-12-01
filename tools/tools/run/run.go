@@ -219,6 +219,27 @@ const maxSleepSeconds = 3600
 // 本次调用的命令输出，避免"结果已返回但 AI 看不到、只能反复重试同一命令"的循环。
 const maxRunOutputChars = 2000
 
+// truncateRunOutput 把命令输出截断到 maxRunOutputChars，并附上取全量的提示。
+// 完整输出已经写进 @temp 对象（入库上限 trace.TempObjectMaxBytes）：
+//   - 未超过上限：@temp 里的内容完整，引导 AI 用 file 工具把它转存成工作区文件
+//     再 read——普通文件走大文件受限视图（大纲/截断），不必把 64KiB 整块灌进上下文；
+//   - 超过上限：@temp 里只剩最后 64KiB 的尾部，无法据此取回全文，提示 AI 换用
+//     其它方法（把输出重定向到工作区文件、缩小命令范围）而不是继续读截断副本。
+func truncateRunOutput(output, outPth string) string {
+	if len(output) <= maxRunOutputChars {
+		return output
+	}
+	head := output[:maxRunOutputChars]
+	if len(output) <= trace.TempObjectMaxBytes {
+		return head + "\n...(truncated; the full output is stored at " + outPth +
+			`. Copy it into the workspace with file ({"type":"copy","src":"` + outPth +
+			`","dst":"<path>"}) and read that file to see all of it)`
+	}
+	return head + "\n...(truncated; the output exceeded the 64 KiB temp-object budget, only its tail is kept at " +
+		outPth + "). Use another approach for the full output: redirect it to a workspace file " +
+		"(e.g. `cmd > out.log`) and read/search that file, or narrow the command (head/tail/grep)"
+}
+
 // ptyDrainTimeout 子进程退出后等待 PTY 输出排空的上限。
 // 正常情况（无残留后台进程）瞬时完成；超时说明命令留下了仍持有终端的进程，
 // 此时放弃排空直接关闭 master，避免整个任务被卡住。
@@ -570,7 +591,7 @@ func runTask(session *structs.Chats, mp map[string]*any, cross []*any) (bool, []
 
 	if backgroundFlag {
 		// 先创建 temp obj 并立即返回其路径作为 run id（命令在后台执行）。
-		// 进 trace 表：AddTempObject 内部截后 2000 行，run 结果全部进 trace，AI 可经 <tracedFiles> 读取。
+		// 进 trace 表：AddTempObject 内部按 trace.TempObjectMaxBytes 截断，run 结果全部进 trace，AI 可经 <tracedFiles> 读取。
 		_ = trace.AddTempObject(session, tempPath, bgInitialContent(command), true)
 		job, err := Default.Submit(context.Background(), req)
 		if err != nil {
@@ -637,7 +658,7 @@ func runTask(session *structs.Chats, mp map[string]*any, cross []*any) (bool, []
 		return false, cross, res, nil
 	}
 
-	// 主路径：run 结果进 trace 表（AddTempObject 内部截后 2000 行），
+	// 主路径：run 结果进 trace 表（AddTempObject 内部按 trace.TempObjectMaxBytes 截断），
 	// AI 可经 <tracedFiles> topBlock 读取本次命令输出；output 字段摘要同步直接返回，
 	// 让 AI 第一眼看到结果，避免"结果已返回但看不到、反复重试同一命令"的循环。
 	outStr := "[agent execute] $ " + command + "\n\n" + result.ErrString + result.Output
@@ -649,12 +670,8 @@ func runTask(session *structs.Chats, mp map[string]*any, cross []*any) (bool, []
 	reasonAny := any(reason)
 	// 命令输出直接随工具结果返回（截断到 maxRunOutputChars），AI 在 role:tool 消息里
 	// 第一眼就能看到本次调用结果，不必从 trace 聚合块（可能数百 KB、几十条 run 记录）
-	// 中大海捞针地定位最新输出。完整内容仍保存在 @temp 路径可读。
-	output := outStr
-	if len(output) > maxRunOutputChars {
-		output = output[:maxRunOutputChars] + "\n...(truncated, full output at " + outPth + ")"
-	}
-	outputAny := any(output)
+	// 中大海捞针地定位最新输出。完整内容保存在 @temp 路径，截断提示里会说明怎么取。
+	outputAny := any(truncateRunOutput(outStr, outPth))
 	msg := "The file has been read and injected into the top of the context."
 	msgAny := any(msg)
 	res := map[string]*any{

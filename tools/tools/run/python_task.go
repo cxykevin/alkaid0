@@ -383,11 +383,7 @@ func pythonTask(session *structs.Chats, mp map[string]*any, cross []*any) (bool,
 	outPth := runID
 	outAny := any(outPth)
 	reasonAny := any(reason)
-	output := outStr
-	if len(output) > maxRunOutputChars {
-		output = output[:maxRunOutputChars] + "\n...(truncated, full output at " + outPth + ")"
-	}
-	outputAny := any(output)
+	outputAny := any(truncateRunOutput(outStr, outPth))
 	msg := "The file has been read and injected into the top of the context."
 	msgAny := any(msg)
 
@@ -399,8 +395,7 @@ func pythonTask(session *structs.Chats, mp map[string]*any, cross []*any) (bool,
 		"message": &msgAny,
 	}
 	if !boolx {
-		errAny := any(output)
-		res["error"] = &errAny
+		res["error"] = &outputAny
 	}
 	return false, cross, res, nil
 }

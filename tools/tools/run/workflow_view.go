@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"unicode/utf8"
+
+	"github.com/cxykevin/alkaid0/tools/tools/trace"
 )
 
 // workflowView 渲染 dynworkflow 事件的只读视图：节点图（mermaid 边）+ 每个节点的
@@ -49,17 +52,20 @@ const (
 	// 避免高频 print 的工作流在内存里无限增长。
 	workflowViewMaxLogsPerNode = 100
 	// workflowViewMaxResultLines 单个节点 Result 保留的行数：Agent 节点的终值
-	// 往往是整篇文档，不设上限会把视图顶出临时对象的 2000 行截断线，节点图与
+	// 往往是整篇文档，不设上限会把视图顶出临时对象的字节上限，节点图与
 	// 其它节点的 Result 反而读不到。
 	workflowViewMaxResultLines = 120
-	// workflowViewMaxTotalLines 渲染结果的总行数上限：UpdateTempObject 只保留
-	// 最后 2000 行，超过会把视图顶部（图与靠前的节点）截掉，因此视图与附加的
-	// 原始输出合计控制在该上限内。
+	// workflowViewMaxTotalLines 渲染结果的总行数上限：视图与附加的原始输出
+	// 合计控制在该上限内，保证节点图不会把原始输出挤掉。
 	workflowViewMaxTotalLines = 1900
 	// workflowViewMaxRawLines 附加到视图之后的原始输出行数上限（视图较小时生效）。
 	workflowViewMaxRawLines = 600
 	// workflowViewRawSeparator 视图与原始输出之间的分隔线。
 	workflowViewRawSeparator = "----- raw output -----"
+	// workflowViewMaxBytes 渲染结果的字节上限：临时对象入库上限是
+	// trace.TempObjectMaxBytes，而入库截断保留的是尾部——视图超限会把最前面的
+	// 节点图截掉，所以这里自己按字节截尾，留出标记余量。
+	workflowViewMaxBytes = trace.TempObjectMaxBytes - 256
 )
 
 func newWorkflowView() *workflowView {
@@ -182,9 +188,30 @@ func (v *workflowView) addNode(id string) {
 	v.nodeOrder = append(v.nodeOrder, id)
 }
 
+// capViewBytes 按 workflowViewMaxBytes 截断渲染结果，保留头部：节点图在最前面，
+// 入库截断保留的是尾部，靠入库截断会把图截掉，所以这里自己截尾。
+func capViewBytes(s string) string {
+	if len(s) <= workflowViewMaxBytes {
+		return s
+	}
+	cut := s[:workflowViewMaxBytes]
+	// 退到最后一个完整行，再退到 UTF-8 字符边界
+	if idx := strings.LastIndexByte(cut, '\n'); idx > 0 {
+		cut = cut[:idx+1]
+	}
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut + fmt.Sprintf("(later output omitted: temp object is capped at %d bytes)\n", workflowViewMaxBytes)
+}
+
 // Render 渲染视图，并把原始终端输出附加在视图之后。尚未收到 graph 时直接返回
 // 原始输出：workflow 还在启动阶段，与 terminal 的读法保持一致。
 func (v *workflowView) Render(raw string) string {
+	return capViewBytes(v.render(raw))
+}
+
+func (v *workflowView) render(raw string) string {
 	if v == nil {
 		return raw
 	}

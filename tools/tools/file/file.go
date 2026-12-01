@@ -1,7 +1,8 @@
 // Package file 提供 move / copy / link / mount 四种文件操作。
 //
 // 语义要点：
-//   - src 可以是虚拟对象（@task/@memory/@tree 等）：其文本内容写入 dst；
+//   - src 可以是虚拟对象（@task/@memory/@tree 等）或 @temp/* 临时对象
+//     （run/fetch 的输出）：其文本内容写入 dst；
 //   - dst=@trash（仅 move）删除 src；
 //   - dst=@temp/run/<id> 把 src 的整个文件内容喂给运行中的终端（不发送 EOF）；
 //   - link 只接受真实路径，src/dst 都不能是虚拟对象、@trash 或终端；
@@ -64,7 +65,7 @@ var paras = map[string]parser.ToolParameters{
 	"src": {
 		Type:        parser.ToolTypeString,
 		Required:    true,
-		Description: "Source path relative to the workspace, or a virtual object (e.g. @task, @memory, @tree, @cron). Virtual sources are written to dst as text. For mount, src must be an absolute directory path outside the workspace",
+		Description: "Source path relative to the workspace, or a virtual object (e.g. @task, @memory, @tree, @cron) or a @temp/... temporary object (run/fetch output). Virtual sources are written to dst as text. For mount, src must be an absolute directory path outside the workspace",
 	},
 	"dst": {
 		Type:        parser.ToolTypeString,
@@ -132,7 +133,9 @@ func runFile(session *structs.Chats, args map[string]*any, cross []*any) (bool, 
 		return fail(cross, "failed to resolve workspace: "+err.Error())
 	}
 
-	srcVirtual := trace.IsProviderPath(src)
+	// 会话级临时对象（@temp/*，run/fetch 的输出）也是文本源：AI 需要全文时先把它
+	// 转存成工作区文件，再按普通文件 read/search，避免整块灌进上下文。
+	srcVirtual := trace.IsProviderPath(src) || isTempObjectPath(src)
 	// 图片虚拟路径（@image/{id}）按二进制处理：不能当文本写，也不能 link/mount。
 	srcImage := imagestore.IsImagePath(src)
 	dstIsTrash := dst == trashPath
@@ -183,11 +186,12 @@ func runFile(session *structs.Chats, args map[string]*any, cross []*any) (bool, 
 	}
 
 	// 虚拟源：把它当前的文本内容写到 dst（或终端）。虚拟对象本身没有实体可删除，
-	// 因此 move 与 copy 行为一致。
+	// 因此 move 与 copy 行为一致。@temp/* 临时对象同理（内容取自会话数据库，
+	// move 只是把它转存出来，不会删除临时对象本身）。
 	if srcVirtual {
-		content, ok := trace.ProviderContent(session, src)
+		content, ok := sourceContent(session, src)
 		if !ok || content == "" {
-			return fail(cross, fmt.Sprintf("virtual source %q is empty or unavailable", src))
+			return fail(cross, fmt.Sprintf("source %q is empty or unavailable", src))
 		}
 		if dstIsTerminal {
 			if err := runTool.Default.WriteRunStdin(workspace, session.ID, dst, []byte(content)); err != nil {
@@ -359,6 +363,20 @@ func runFile(session *structs.Chats, args map[string]*any, cross []*any) (bool, 
 	}
 
 	return fail(cross, "unreachable")
+}
+
+// isTempObjectPath 判断 path 是否为会话级临时对象（@temp/*，run/fetch 的输出）。
+// 临时对象没有实体文件，只能作为文本源转存，或写进终端。
+func isTempObjectPath(p string) bool {
+	return strings.HasPrefix(p, "@temp/")
+}
+
+// sourceContent 读取文本源内容：虚拟对象走 provider，@temp/* 读会话数据库。
+func sourceContent(session *structs.Chats, src string) (string, bool) {
+	if trace.IsProviderPath(src) {
+		return trace.ProviderContent(session, src)
+	}
+	return trace.TempObjectContent(session, src)
 }
 
 // runMount 把工作区之外的绝对目录挂载进工作区。

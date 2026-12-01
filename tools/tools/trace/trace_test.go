@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/cxykevin/alkaid0/storage/structs"
 	"github.com/cxykevin/alkaid0/tools/toolobj"
@@ -1069,10 +1070,13 @@ func TestAddTempObjectLongContent(t *testing.T) {
 		TraceID:              0,
 	}
 
-	// 创建超过 MaxFileLine 行的内容
+	// 创建超过 TempObjectMaxBytes 字节的内容（多字节字符，验证截断不劈开 rune）
 	var longContent strings.Builder
-	for i := range MaxFileLine + 10 {
-		longContent.WriteString(fmt.Sprintf("line %d\n", i))
+	for range (TempObjectMaxBytes / 9) * 2 {
+		longContent.WriteString("中文abcde\n")
+	}
+	if len(longContent.String()) <= TempObjectMaxBytes {
+		t.Fatalf("test content should exceed %d bytes, got %d", TempObjectMaxBytes, len(longContent.String()))
 	}
 
 	err := AddTempObject(session, "long_temp.txt", longContent.String(), false)
@@ -1086,13 +1090,19 @@ func TestAddTempObjectLongContent(t *testing.T) {
 		t.Fatalf("Failed to find refer file: %v", err)
 	}
 
-	lines := strings.Split(referFile.Content, "\n")
-	if len(lines) > MaxFileLine {
-		t.Errorf("Expected content to be truncated to <=%d lines, got %d lines", MaxFileLine, len(lines))
+	if !strings.HasPrefix(referFile.Content, "(omitted)\n") {
+		t.Errorf("Expected content to start with '(omitted)' marker, got %q", referFile.Content[:32])
 	}
-
-	if !strings.Contains(referFile.Content, "(omitted)") {
-		t.Error("Expected content to contain '(omitted)' marker")
+	body := strings.TrimPrefix(referFile.Content, "(omitted)\n")
+	if len(body) > TempObjectMaxBytes {
+		t.Errorf("Expected content to be truncated to <=%d bytes, got %d", TempObjectMaxBytes, len(body))
+	}
+	if !utf8.ValidString(body) {
+		t.Error("truncated content should stay valid UTF-8")
+	}
+	// 保留尾部：最后一行仍在
+	if !strings.HasSuffix(body, "中文abcde\n") {
+		t.Error("truncated content should keep the tail of the original content")
 	}
 }
 

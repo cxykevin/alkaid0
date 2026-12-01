@@ -339,7 +339,7 @@ alkaid0 现在遵循 ACP v2 标准事件，且字段置于 update 对象**顶层
 - 终端还在服务端内存中（同一次服务端运行周期内）：`content` 为内存内容快照，与终端全量推送完全一致，`kind` / `command` / `reason` / `agentId` / `toolId` / `createdAt` 等元数据齐全。
   - 已结束终端：完整的最终内容（命令头 + 全部输出 + `[Background] Finished: success=…`）。
   - 未结束的终端不会被本方法返回；若用 `terminal/status` 或 `list` 查询运行中的终端，拿到的同样是 §2.2 描述的**实时内容快照**（末尾 2000 行 + `Running... (elapsed)`），因此前端与 LLM 都能在命令结束前看到中间结果；LLM 侧对应 `@temp/run/<n>` 临时对象，运行期按同一节流刷新。**例外：workflow 终端的临时对象是渲染后的节点视图**（§3.2），终端 `content` / 推送仍是原始输出。
-- 服务端重启后内存中已无该终端：读取上述持久化副本，此时条目带 `restored: true`，只有 `terminalId` / `sessionId` / `content` 可信，`status` 固定为 `finished`，其余元数据为空。持久化副本的截断规则取决于写入路径：提交时的 `AddTempObject` 保留末尾 `MaxFileLine`（10000）行，运行期刷新的 `UpdateTempObject` 保留末尾 2000 行——后台任务与 workflow 走后者，因此最终内容最多 2000 行。workflow 终端重启后取回的 `content` 同样是 §3.2 的节点视图（视图末尾附加了原始输出）。
+- 服务端重启后内存中已无该终端：读取上述持久化副本，此时条目带 `restored: true`，只有 `terminalId` / `sessionId` / `content` 可信，`status` 固定为 `finished`，其余元数据为空。持久化副本的截断规则：`AddTempObject` 与运行期刷新的 `UpdateTempObject` 都按字节截断到 64 KiB（保留末尾，以 `(omitted)` 开头）。workflow 终端重启后取回的 `content` 同样是 §3.2 的节点视图（视图末尾附加了原始输出）。
 - 运行中的终端不属于已结束历史，其持久化副本同样不会出现在结果中。
 
 > 客户端通常无需先调用本方法的列表形式：历史工具调用回放时，每条 `run` 调用都带 `alk.cxykevin.top/terminal_id`（见 §2.1），直接用该 ID 查询即可。`restored` 条目缺少元数据也正是因为元数据由工具调用侧提供。
@@ -403,10 +403,10 @@ workflow 终端的临时对象内容不是原始 stdout，而是按事件流渲�
 
 - 前若干行是节点图的 mermaid 边（按 graph 中的节点/边顺序，去掉重复边）；
 - 每个节点一行：未运行为 `[ ]`、运行中为 `[-]`、结束（done/error/terminated）为 `[X]`；`{id}` 是节点函数名，`{NodeName}` 是显示名（dynworkflow < 0.1.3 时回退到节点启动事件 `node_code.name`）；
-- 该节点的 `node_log` 逐行缩进两格；有 `node_result` 时追加 `Result: {value}`（字符串原样，其余为紧凑 JSON）。多行终值首行写在 `Result:` 之后，其余行缩进四格，保证读到的内容仍然归属该节点；单个终值最多保留 120 行，超出以 `(result truncated, N more lines)` 提示——否则一个超长终值会把视图顶出临时对象的 2000 行截断线，节点图与其它节点的 Result 反而读不到；
+- 该节点的 `node_log` 逐行缩进两格；有 `node_result` 时追加 `Result: {value}`（字符串原样，其余为紧凑 JSON）。多行终值首行写在 `Result:` 之后，其余行缩进四格，保证读到的内容仍然归属该节点；单个终值最多保留 120 行，超出以 `(result truncated, N more lines)` 提示——否则一个超长终值会把视图顶出临时对象的 64 KiB 字节上限，节点图与其它节点的 Result 反而读不到；
 - 视图之后用 `----- raw output -----` 分隔并附加原始 stdout/stderr（Python traceback 等仍可见）。
 
-视图尚未收到 `graph` 时（workflow 启动阶段）临时对象仍是原始输出，与 terminal 一致。内存与落盘均有上界：每节点保留最近 100 行日志（超出以 `(earlier log lines omitted)` 提示），视图与附加原始输出合计不超过 1900 行——临时对象只保留末尾 2000 行，超过会把视图顶部截掉。
+视图尚未收到 `graph` 时（workflow 启动阶段）临时对象仍是原始输出，与 terminal 一致。内存与落盘均有上界：每节点保留最近 100 行日志（超出以 `(earlier log lines omitted)` 提示），视图与附加原始输出合计不超过 1900 行，整体也不超过临时对象上限 64 KiB——超出时视图自己按字节截尾（以 `(later output omitted: temp object is capped at … bytes)` 结尾），节点图在最前面不会被截掉。
 
 #### workflow 控制与查询方法
 

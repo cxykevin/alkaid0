@@ -11,8 +11,11 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +23,7 @@ import (
 	"golang.org/x/net/proxy"
 
 	"github.com/cxykevin/alkaid0/config"
+	"github.com/cxykevin/alkaid0/internal/sandboxutil"
 	"github.com/cxykevin/alkaid0/log"
 	"github.com/cxykevin/alkaid0/product"
 	"github.com/cxykevin/alkaid0/provider/parser"
@@ -36,8 +40,9 @@ const toolName = "fetch"
 //go:embed prompt.md
 var prompt string
 
-// maxBodyBytes 原始响应体截断上限，防止回灌 LLM 的上下文爆炸
-const maxBodyBytes = 64 * 1024 // 64KB
+// maxBodyBytes 响应体读取上限：临时对象入库内容上限（trace.TempObjectMaxBytes）
+// 要留给请求头，否则头部会把额度占满、body 撑爆后被整体截断。
+const maxBodyBytes = trace.TempObjectMaxBytes
 
 // maxTimeout 超时上限（秒）
 const maxTimeout = 30
@@ -237,18 +242,61 @@ func fetchURL(session *structs.Chats, mp map[string]*any, cross []*any) (bool, [
 	}
 	defer resp.Body.Close()
 
-	// 读 body，超出 maxBodyBytes 截断并标记
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
+	// 先拼出头部（请求元信息），再按剩余预算读 body：临时对象入库上限是
+	// trace.TempObjectMaxBytes，头部也占额度，否则 body 撑满额度后
+	// AddTempObject 会连头部一起截掉。
+	var head strings.Builder
+	head.WriteString(fmt.Sprintf("[fetch] %s %s\n", strings.ToUpper(method), urlStr))
+	head.WriteString(fmt.Sprintf("Status: %d\n", resp.StatusCode))
+	if headerRaw != "" {
+		head.WriteString("Request headers:\n" + headerRaw + "\n")
+	}
+	if body != "" {
+		head.WriteString("Request body:\n" + body + "\n")
+	}
+	head.WriteString("\n")
+	header := head.String()
+
+	// 读 toolID（ExecToolPostHook 注入）
+	toolID := "unknown"
+	if idAny, ok := mp["_id"]; ok && idAny != nil {
+		if v, ok := (*idAny).(string); ok && v != "" {
+			toolID = v
+		}
+	}
+
+	// 读 body：最多读到 trace.MaxFileSize+1 字节——既用于判断文本/二进制，
+	// 也用于判断二进制是否超过落盘上限（超过就不再保存，直接提示换用其它方法）。
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, trace.MaxFileSize+1))
 	if err != nil {
 		return errResult(fmt.Sprintf("read body: %v", err), cross)
 	}
-	truncated := len(raw) > maxBodyBytes
-	if truncated {
-		raw = raw[:maxBodyBytes]
+	bodyTooLarge := len(raw) > trace.MaxFileSize
+
+	// 文本/二进制判定复用 trace.DecodeText：非 UTF-8 文本（GBK/UTF-16 等）先解码成
+	// UTF-8 再入库，只有真正的二进制返回 EncodingBinary。二进制没法用 read 展示，
+	// 改为落盘后交给 file/run 处理。
+	text, encName := trace.DecodeText(raw)
+	if encName == trace.EncodingBinary {
+		if summary != "" {
+			logger.Info("binary response, skipping summary for %s", urlStr)
+		}
+		return binaryResult(session, cross, resp, raw, bodyTooLarge, toolID)
 	}
-	content := string(raw)
+
+	// 文本：按剩余预算截断（头部也占额度）
+	budget := maxBodyBytes - len(header)
+	if budget < 0 {
+		budget = 0
+	}
+	truncated := bodyTooLarge || len(text) > budget
+	content := text
+	if len(content) > budget {
+		content = content[:budget]
+	}
 
 	// LLM 总结（summary 非空且配置了总结模型时）
+	summarized := false
 	if summary != "" && summarizeFn != nil {
 		modelID := resolveSummaryModel(session.Root)
 		if modelID == 0 {
@@ -259,30 +307,13 @@ func fetchURL(session *structs.Chats, mp map[string]*any, cross []*any) (bool, [
 				logger.Error("fetch summary failed: %v, falling back to raw content", err)
 			} else if s != "" {
 				content = s
+				summarized = true
 			}
 		}
 	}
 
-	// 读 toolID（ExecToolPostHook 注入）
-	toolID := "unknown"
-	if idAny, ok := mp["_id"]; ok && idAny != nil {
-		if v, ok := (*idAny).(string); ok && v != "" {
-			toolID = v
-		}
-	}
-
-	// 构造 temp 内容：头部拼上请求内容，避免 AI 认不出
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("[fetch] %s %s\n", strings.ToUpper(method), urlStr))
-	sb.WriteString(fmt.Sprintf("Status: %d\n", resp.StatusCode))
-	if headerRaw != "" {
-		sb.WriteString("Request headers:\n" + headerRaw + "\n")
-	}
-	if body != "" {
-		sb.WriteString("Request body:\n" + body + "\n")
-	}
-	sb.WriteString("\n" + content)
-	outStr := sb.String()
+	// temp 内容 = 请求元信息头部 + 响应体（含总结），总长度已受预算约束
+	outStr := header + content
 
 	// 写入 temp 对象（仿 run 工具）
 	path := "fetch/" + toolID + "-" + time.Now().Format("20060102-150405")
@@ -295,18 +326,99 @@ func fetchURL(session *structs.Chats, mp map[string]*any, cross []*any) (bool, [
 	outPth := "@temp/" + path
 	logger.Info("fetch %s %s done (status=%d), output saved to: %s", strings.ToUpper(method), urlStr, resp.StatusCode, outPth)
 
+	// 引导 AI 取内容：
+	//   - 已总结：直接 read 摘要；
+	//   - 内容完整：用 file 工具转存成工作区文件再 read（普通文件走大文件受限视图，
+	//     不必把 64KiB 整块灌进上下文）；
+	//   - 内容过长（临时对象只留了前一段）：提示换用其它方法，不要依赖被截断的副本。
+	var hint string
+	switch {
+	case summarized:
+		hint = fmt.Sprintf("The response was summarized and stored at %s (%d bytes). Use read on it.", outPth, len(outStr))
+	case truncated:
+		hint = fmt.Sprintf("The response body is too large and was truncated at the %d-byte temp-object budget; %s holds only the first part. Use another method for the rest: run curl/wget to download it to a workspace file, request a narrower endpoint or byte range, or use the summary parameter for a large page.", trace.TempObjectMaxBytes, outPth)
+	default:
+		hint = fmt.Sprintf("The response (%d bytes) is stored at %s. Use read on it, or copy it into the workspace with file ({\"type\":\"copy\",\"src\":\"%s\",\"dst\":\"<path>\"}) and read/search that file when you only need part of it.", len(outStr), outPth, outPth)
+	}
+	hintAny := any(hint)
+
 	successAny := any(true)
 	outAny := any(outPth)
 	result := map[string]*any{
 		"success":     &successAny,
 		"path":        &outAny,
 		"status_code": intAny(resp.StatusCode),
+		"message":     &hintAny,
 	}
 	if truncated {
 		tAny := any(true)
 		result["truncated"] = &tAny
 	}
 	return false, cross, result, nil
+}
+
+// binaryResult 处理二进制响应：read 只能展示文本，因此把不超过 trace.MaxFileSize
+// 的响应体落到工作区临时目录（.alkaid0/temp/fetch/），由 AI 用 file 转存或用 run
+// 检查；超过上限不落盘，直接提示换用其它方法。
+func binaryResult(session *structs.Chats, cross []*any, resp *http.Response, raw []byte, tooLarge bool, toolID string) (bool, []*any, map[string]*any, error) {
+	contentType := resp.Header.Get("Content-Type")
+	if contentType == "" {
+		contentType = "unknown"
+	}
+	success := any(true)
+	binaryAny := any(true)
+	result := map[string]*any{
+		"success":     &success,
+		"status_code": intAny(resp.StatusCode),
+		"binary":      &binaryAny,
+	}
+
+	var hint string
+	switch {
+	case tooLarge:
+		tooLargeAny := any(true)
+		result["too_large"] = &tooLargeAny
+		hint = fmt.Sprintf("The response is binary (Content-Type: %s) and larger than %d KiB, so it was not saved. Use another method: run curl/wget to download it to a workspace file, or request a narrower endpoint or byte range.", contentType, trace.MaxFileSize/1024)
+	case session == nil || session.Root == "":
+		hint = fmt.Sprintf("The response is binary (Content-Type: %s, %d bytes) and could not be saved because the session has no workspace. Use another method, e.g. run curl/wget to download it.", contentType, len(raw))
+	default:
+		rel := filepath.Join(".alkaid0", "temp", "fetch",
+			safeName(toolID)+"-"+strconv.FormatInt(time.Now().UnixNano(), 10)+".bin")
+		abs := filepath.Join(session.Root, rel)
+		if err := sandboxutil.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			return errResult(fmt.Sprintf("failed to create temp dir for binary response: %v", err), cross)
+		}
+		if err := os.WriteFile(abs, raw, 0o644); err != nil {
+			return errResult(fmt.Sprintf("failed to save binary response: %v", err), cross)
+		}
+		sandboxutil.ApplyFileOwner(abs)
+		relSlash := filepath.ToSlash(rel)
+		pathAny := any(relSlash)
+		result["path"] = &pathAny
+		result["size"] = intAny(len(raw))
+		hint = fmt.Sprintf("The response is binary (Content-Type: %s, %d bytes) and was saved to %s. read cannot display binary content: copy it into the workspace with file ({\"type\":\"copy\",\"src\":\"%s\",\"dst\":\"<path>\"}) and inspect it with run (e.g. file, xxd, strings), or point other tools at that path.", contentType, len(raw), relSlash, relSlash)
+		logger.Info("fetch binary response saved to %s (%d bytes)", relSlash, len(raw))
+	}
+	hintAny := any(hint)
+	result["message"] = &hintAny
+	return false, cross, result, nil
+}
+
+// safeName 把工具 ID 规范成安全的文件名片段（只保留字母、数字、'-'、'_'）。
+func safeName(s string) string {
+	if s == "" {
+		return "fetch"
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
 }
 
 func intAny(v int) *any {

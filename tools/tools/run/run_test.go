@@ -889,7 +889,7 @@ func TestRunTaskReturnsOutputField(t *testing.T) {
 		t.Errorf("output 应包含命令输出，实际 %q", out)
 	}
 	// 小输出不截断，不应带截断提示
-	if strings.Contains(out, "(truncated, full output at ") {
+	if strings.Contains(out, "(truncated;") {
 		t.Errorf("小输出不应截断，实际 %q", out)
 	}
 	// path 字段仍指向完整输出所在 trace 路径
@@ -900,7 +900,8 @@ func TestRunTaskReturnsOutputField(t *testing.T) {
 	}
 }
 
-// TestRunTaskOutputTruncated 验证大输出被截断到 maxRunOutputChars，并提示完整路径可读。
+// TestRunTaskOutputTruncated 验证超过 TempObjectMaxBytes 的大输出：工具结果仍只给
+// 前 maxRunOutputChars 字符，并说明 @temp 里只剩最后 64KiB（直接 read 看尾部）。
 func TestRunTaskOutputTruncated(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("跳过 Windows")
@@ -910,10 +911,11 @@ func TestRunTaskOutputTruncated(t *testing.T) {
 	defer func() { config.GlobalConfig.Agent.DisableSandbox = oldDisable }()
 
 	session := runOutputSession(t)
+	// seq 1 20000 约 108KiB，超过 trace.TempObjectMaxBytes
 	mp := map[string]*any{
 		"type":    new(any("shell")),
 		"reason":  new(any("test truncate")),
-		"command": new(any(fmt.Sprintf("seq 1 %d", trace.MaxFileLine+100))),
+		"command": new(any("seq 1 20000")),
 	}
 
 	_, _, res, err := runTask(session, mp, []*any{})
@@ -929,13 +931,15 @@ func TestRunTaskOutputTruncated(t *testing.T) {
 		t.Fatalf("output 应为字符串，实际 %T", *outPtr)
 	}
 	if len(out) <= maxRunOutputChars {
-		t.Errorf("seq 1 3000 输出应超过 %d 字符并被截断，实际 output len=%d", maxRunOutputChars, len(out))
+		t.Errorf("输出应超过 %d 字符并被截断，实际 output len=%d", maxRunOutputChars, len(out))
 	}
-	if !strings.Contains(out, "(truncated, full output at @temp/run/") {
-		t.Errorf("截断提示应指向完整路径，实际 %q", out)
+	if !strings.Contains(out, "(truncated; the output exceeded the 64 KiB temp-object budget") ||
+		!strings.Contains(out, "@temp/run/") ||
+		!strings.Contains(out, "Use another approach") {
+		t.Errorf("截断提示应说明只保留尾部、指向 @temp 路径并建议换用其它方法，实际 %q", out)
 	}
 
-	// 进 trace 表的内容也应被 AddTempObject 截断（后 MaxFileLine 行），不超限
+	// 入库内容按字节截断：保留尾部、加 (omitted) 前缀、不超上限
 	var files []storageStructs.ReferFiles
 	if err := session.DB.Where("chat_id = ?", session.ID).Find(&files).Error; err != nil {
 		t.Fatalf("query refer files: %v", err)
@@ -943,12 +947,63 @@ func TestRunTaskOutputTruncated(t *testing.T) {
 	if len(files) != 1 {
 		t.Fatalf("期望 1 条 ReferFiles 记录，实际 %d", len(files))
 	}
-	// 进 trace 表的内容也应被 AddTempObject 截断（后 MaxFileLine 行），不超限
-	if !strings.HasPrefix(files[0].Content, "(omitted)") {
-		t.Errorf("trace 内容超过 %d 行时应以 (omitted) 截断，实际 %q", trace.MaxFileLine, files[0].Content)
+	if !strings.HasPrefix(files[0].Content, "(omitted)\n") {
+		t.Errorf("trace 内容超过 %d 字节时应以 (omitted) 截断，实际 %q", trace.TempObjectMaxBytes, files[0].Content)
 	}
-	if ln := strings.Count(files[0].Content, "\n"); ln > trace.MaxFileLine {
-		t.Errorf("trace 内容行数应 ≤ %d，实际 %d", trace.MaxFileLine, ln)
+	if body := strings.TrimPrefix(files[0].Content, "(omitted)\n"); len(body) > trace.TempObjectMaxBytes {
+		t.Errorf("trace 内容应 ≤ %d 字节，实际 %d", trace.TempObjectMaxBytes, len(body))
+	}
+}
+
+// TestRunTaskOutputCompleteGuidesFileCopy 验证输出完整进 @temp（≤ TempObjectMaxBytes）
+// 但超过 maxRunOutputChars 时，截断提示引导 AI 用 file 工具转存成工作区文件再 read。
+func TestRunTaskOutputCompleteGuidesFileCopy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("跳过 Windows")
+	}
+	oldDisable := config.GlobalConfig.Agent.DisableSandbox
+	config.GlobalConfig.Agent.DisableSandbox = true
+	defer func() { config.GlobalConfig.Agent.DisableSandbox = oldDisable }()
+
+	session := runOutputSession(t)
+	// seq 1 2000 约 8.9KiB：超过 maxRunOutputChars，但完整进得了 @temp
+	mp := map[string]*any{
+		"type":    new(any("shell")),
+		"reason":  new(any("test truncate hint")),
+		"command": new(any("seq 1 2000")),
+	}
+
+	_, _, res, err := runTask(session, mp, []*any{})
+	if err != nil {
+		t.Fatalf("runTask: %v", err)
+	}
+	outPtr, ok := res["output"]
+	if !ok || outPtr == nil {
+		t.Fatalf("期望结果含 output 字段，实际 %v", res)
+	}
+	out, ok := (*outPtr).(string)
+	if !ok {
+		t.Fatalf("output 应为字符串，实际 %T", *outPtr)
+	}
+	if len(out) <= maxRunOutputChars {
+		t.Errorf("输出应超过 %d 字符并被截断，实际 output len=%d", maxRunOutputChars, len(out))
+	}
+	if !strings.Contains(out, `"type":"copy"`) || !strings.Contains(out, "@temp/run/") {
+		t.Errorf("截断提示应引导用 file 工具转存 @temp 对象，实际 %q", out)
+	}
+
+	var files []storageStructs.ReferFiles
+	if err := session.DB.Where("chat_id = ?", session.ID).Find(&files).Error; err != nil {
+		t.Fatalf("query refer files: %v", err)
+	}
+	if len(files) != 1 {
+		t.Fatalf("期望 1 条 ReferFiles 记录，实际 %d", len(files))
+	}
+	if strings.HasPrefix(files[0].Content, "(omitted)") {
+		t.Errorf("未超上限的 @temp 内容不应被截断，实际 %q", files[0].Content[:32])
+	}
+	if !strings.Contains(files[0].Content, "\n2000") {
+		t.Error("完整入库内容应包含命令输出的末尾行")
 	}
 }
 
