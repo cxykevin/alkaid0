@@ -285,10 +285,7 @@ func fetchURL(session *structs.Chats, mp map[string]*any, cross []*any) (bool, [
 	}
 
 	// 文本：按剩余预算截断（头部也占额度）
-	budget := maxBodyBytes - len(header)
-	if budget < 0 {
-		budget = 0
-	}
+	budget := max(maxBodyBytes-len(header), 0)
 	truncated := bodyTooLarge || len(text) > budget
 	content := text
 	if len(content) > budget {

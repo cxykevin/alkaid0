@@ -74,7 +74,7 @@ func titleRequest(ctx context.Context, db *gorm.DB, chatID uint32, full bool, ro
 			resp.WriteString(ret.Choices[0].Delta.Content)
 		}
 		return nil
-	})
+	}, RequestOptions{OpencodeSession: build.OpencodeSessionID(*modelConfig, chatID)})
 	if err != nil {
 		return "", err
 	}

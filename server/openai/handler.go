@@ -108,6 +108,16 @@ func providerConfig(model configuredModel) (string, string) {
 	return baseURL, key
 }
 
+// opencodeSession 返回应转发给上游的 OpenCode Go 会话标识。
+// 仅当模型开启 EnableOpencodeSession 时，按 OpenCode Go 对代理的要求原样保留
+// 客户端自带的 x-opencode-session；客户端没带则该请求不发送此头。
+func opencodeSession(model configuredModel, r *http.Request) string {
+	if r == nil || !model.config.ProviderSpecificConfig.EnableOpencodeSession {
+		return ""
+	}
+	return strings.TrimSpace(r.Header.Get(request.OpencodeSessionHeader))
+}
+
 func (h *Handler) chatCompletions(w http.ResponseWriter, r *http.Request) {
 	if !h.authorize(w, r) {
 		return
@@ -283,7 +293,7 @@ func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, body reqstr
 		}
 		flusher.Flush()
 		return nil
-	})
+	}, request.RequestOptions{OpencodeSession: opencodeSession(model, r)})
 	if err != nil {
 		if r.Context().Err() == nil {
 			// 流式响应已经开始后无法再改写 HTTP 状态码，只能发送协议内错误事件。
@@ -325,7 +335,7 @@ func (h *Handler) completeChat(w http.ResponseWriter, r *http.Request, body reqs
 	err := request.SimpleOpenAIRequest(r.Context(), baseURL, providerKey, model.config.ModelID, body, nil, func(resp reqstructs.ChatCompletionResponse) error {
 		acc.add(resp)
 		return nil
-	})
+	}, request.RequestOptions{OpencodeSession: opencodeSession(model, r)})
 	if err != nil {
 		h.error(w, http.StatusBadGateway, err.Error(), "upstream_error", nil)
 		return

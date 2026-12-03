@@ -199,6 +199,11 @@
                                         "type": "boolean",
                                         "description": "历史回放携带 phase 字段（GPT/Codex 系 API）：流式响应里的 phase（commentary = 过程叙述 / final_answer = 最终答复）始终原样落库，开启后历史回放时原样回传，模型据此区分上一轮是否已收尾（默认关闭）",
                                         "default": false
+                                    },
+                                    "EnableOpencodeSession": {
+                                        "type": "boolean",
+                                        "description": "OpenCode Go 第三方客户端标识：每个聊天请求携带 x-opencode-session 请求头（值 = 会话标识，同一会话稳定，不含任何对话内容），供网关做路由与提示缓存优化（默认关闭；仅对 OpenCode Go 端点有意义）",
+                                        "default": false
                                     }
                                 }
                             }

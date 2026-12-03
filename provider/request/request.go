@@ -1363,7 +1363,8 @@ func SendRequest(ctx context.Context, session *storageStructs.Chats, callback fu
 	eng := mask.NewEngineFor(session.DB, config.For(session.Root))
 
 	// 向 LLM 发送请求，solveFunc 会在每个流式 chunk 到达时被调用
-	requestErr := SimpleOpenAIRequest(ctx, modelCfg.ProviderURL, modelCfg.ProviderKey, modelCfg.ModelID, *obj, eng, solveFunc)
+	requestErr := SimpleOpenAIRequest(ctx, modelCfg.ProviderURL, modelCfg.ProviderKey, modelCfg.ModelID, *obj, eng, solveFunc,
+		RequestOptions{OpencodeSession: build.OpencodeSessionID(modelCfg, session.ID)})
 
 	// 请求已发出：无论后续正常完成、工具调用预解析、用户取消或其他错误，都算一次真实对话调用——本次 token 花费计入总库
 	// 还是 native/legacy 格式打回，都算一次真实对话调用——本次 token 花费计入总库

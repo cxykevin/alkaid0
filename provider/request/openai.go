@@ -56,9 +56,22 @@ func classifyTransportError(ctx context.Context, err error) error {
 	return err
 }
 
+// OpencodeSessionHeader OpenCode Go 的会话标识请求头。OpenCode Go 要求第三方客户端
+// 为每个会话发送稳定 ID，用于网关路由与提示缓存优化（不影响请求内容）。
+const OpencodeSessionHeader = "x-opencode-session"
+
+// RequestOptions 单次 ChatCompletion 请求的附加选项（不写入请求体）。
+// 以可变参数传入，既有调用点无需改动。
+type RequestOptions struct {
+	// OpencodeSession 非空时随请求发送 x-opencode-session 头；
+	// 由模型级 ProviderSpecificConfig.EnableOpencodeSession 打开。
+	OpencodeSession string
+}
+
 // SimpleOpenAIRequest 发送 OpenAI ChatCompletion 请求（强制stream=true）。
 // masker 非 nil 时，出站前对消息做敏感数据脱敏，并在流式响应中还原为原文。
-func SimpleOpenAIRequest(ctx context.Context, baseURL, apiKey, model string, body structs.ChatCompletionRequest, masker *mask.Engine, callback func(structs.ChatCompletionResponse) error) error {
+// opts 为可选的请求级附加选项，多个时按顺序应用（后值覆盖前值）。
+func SimpleOpenAIRequest(ctx context.Context, baseURL, apiKey, model string, body structs.ChatCompletionRequest, masker *mask.Engine, callback func(structs.ChatCompletionResponse) error, opts ...RequestOptions) error {
 	// 设置模型和流式参数
 	if body.Model == "" {
 		body.Model = model
@@ -91,6 +104,7 @@ func SimpleOpenAIRequest(ctx context.Context, baseURL, apiKey, model string, bod
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("User-Agent", product.UserAgent)
+	applyRequestOptions(req, opts)
 
 	// 发送请求
 	resp, err := httpClient.Do(req)
@@ -279,6 +293,19 @@ func SimpleOpenAIRequest(ctx context.Context, baseURL, apiKey, model string, bod
 	}
 
 	return nil
+}
+
+// applyRequestOptions 把请求级附加选项写入出站请求头。多个选项按传入顺序应用，
+// 后出现的非空值覆盖先出现的值。
+func applyRequestOptions(req *http.Request, opts []RequestOptions) {
+	if req == nil {
+		return
+	}
+	for _, opt := range opts {
+		if opt.OpencodeSession != "" {
+			req.Header.Set(OpencodeSessionHeader, opt.OpencodeSession)
+		}
+	}
 }
 
 // readResponsePrefix 跳过 UTF-8 BOM 与前导空白，返回**首个非空白字节**及其之前的

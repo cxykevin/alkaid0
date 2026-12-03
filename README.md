@@ -148,6 +148,7 @@ C:\ProgramData\alkaid0\config.json
                     "EnablePromptCacheKey": false,
                     "EnablePromptCacheBreakpoints": false,
                     "EnablePhase": false,
+                    "EnableOpencodeSession": false,
                     "Dimension": 0
                 }
             },
@@ -332,6 +333,12 @@ C:\ProgramData\alkaid0\config.json
 > `phase` 相关开关（默认关闭，GPT/Codex 系模型按需开启）：响应里的 `phase`（`commentary` = 过程叙述、
 > `final_answer` = 最终答复）一律原样落库；开启 `EnablePhase` 后历史回放把该字段原样回传——模型据此
 > 判断自己上一轮是「还没干完」还是「已收尾」，丢字段会明显掉性能（容易干一半就停）。
+
+> OpenCode Go 会话标识（默认关闭，仅对 [OpenCode Go](https://opencode.ai/docs/go) 端点开启）：
+> `EnableOpencodeSession` 让每个聊天请求带上 `x-opencode-session` 请求头（值 = `alkaid0-chat-<会话ID>`，
+> 同一会话稳定，不含任何对话内容），供网关按会话做路由与提示缓存优化。`ProviderURL` 填 Go 推理端点
+> （如 `https://opencode.ai/inference/go/v1`）、`ProviderKey` 填 Go API Key；对接其它供应商时不要开启。
+> 通过 alkaid0 的 `/openai/v1` 代理转发时，开启后会把客户端自带的 `x-opencode-session` 原样透传。
 
 > `run` 工具默认在沙盒内执行命令（Linux：user namespace + chroot；Windows：受限令牌 + DACL）。
 > 沙盒对文件系统的规则是：**全盘只读**，只有下列路径可写——工作区（会话激活目录）、系统临时目录、

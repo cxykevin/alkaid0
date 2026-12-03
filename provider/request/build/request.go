@@ -686,6 +686,17 @@ func promptCacheKeyValue(chatID uint32, modelID int32, agentCode string) string 
 	return key
 }
 
+// OpencodeSessionID 生成 OpenCode Go 的会话标识（x-opencode-session 请求头的值）：
+// 同一会话（同 chatID）恒定、不同会话不同，只含会话标识，不含任何对话内容。
+// OpenCode Go 用它做路由与提示缓存优化。模型未开启 EnableOpencodeSession 时返回 ""，
+// 调用方据此不发送该请求头。
+func OpencodeSessionID(modelConfig cfgStruct.ModelConfig, chatID uint32) string {
+	if !modelConfig.ProviderSpecificConfig.EnableOpencodeSession {
+		return ""
+	}
+	return fmt.Sprintf("alkaid0-chat-%d", chatID)
+}
+
 // applyPromptCacheBreakpoints 给"稳定前缀"打显式缓存断点（Anthropic 系 cache_control，
 // 默认关闭）。断点挂在 content block 上（Message.MarshalJSON 负责转块），位置决定缓存前缀长度：
 //

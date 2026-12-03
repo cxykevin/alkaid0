@@ -2,10 +2,12 @@ package openai
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/cxykevin/alkaid0/config"
@@ -246,5 +248,65 @@ func TestChatCompletionsStreaming(t *testing.T) {
 	}
 	if !strings.Contains(body, "data: [DONE]") {
 		t.Errorf("stream body missing [DONE] terminator: %q", body)
+	}
+}
+
+// TestChatCompletionsForwardsOpencodeSession 验证 OpenCode Go 模型开启
+// EnableOpencodeSession 时代理会原样透传客户端自带的 x-opencode-session；
+// 未开启时即使客户端带了也不透传（避免向其它供应商泄露无关请求头）。
+func TestChatCompletionsForwardsOpencodeSession(t *testing.T) {
+	var (
+		mu  sync.Mutex
+		got string
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got = r.Header.Get("x-opencode-session")
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+
+	swapModelConfig(t, map[int32]structs.ModelConfig{
+		1: {
+			ModelID: "test-model", ModelName: "test-model-name",
+			ProviderURL: upstream.URL, ProviderKey: "k",
+			ProviderSpecificConfig: structs.ProviderSpecificConfig{EnableOpencodeSession: true},
+		},
+	})
+
+	mux, key := newTestMux(t)
+	do := func(sessionHeader string) string {
+		req := httptest.NewRequest(http.MethodPost, apiPrefix+"/chat/completions",
+			strings.NewReader(`{"model":"test-model","messages":[{"role":"user","content":"hi"}]}`))
+		req.Header.Set("Authorization", "Bearer "+key)
+		if sessionHeader != "" {
+			req.Header.Set("x-opencode-session", sessionHeader)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return got
+	}
+
+	if header := do("ses-upstream-1"); header != "ses-upstream-1" {
+		t.Fatalf("forwarded session header = %q, want ses-upstream-1", header)
+	}
+	if header := do(""); header != "" {
+		t.Fatalf("missing client header must stay missing, got %q", header)
+	}
+
+	// 关闭开关：客户端带来的会话头不得透传
+	swapModelConfig(t, map[int32]structs.ModelConfig{
+		1: {ModelID: "test-model", ModelName: "test-model-name", ProviderURL: upstream.URL, ProviderKey: "k"},
+	})
+	if header := do("ses-should-not-pass"); header != "" {
+		t.Fatalf("disabled flag must not forward header, got %q", header)
 	}
 }

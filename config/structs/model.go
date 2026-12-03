@@ -33,6 +33,10 @@ type ProviderSpecificConfig struct {
 	// 缺失会让模型看不出自己上一轮是否已收尾，容易干一半就停，明显掉性能（默认关闭，仅对下发
 	// 该字段的供应商有意义）。
 	EnablePhase bool `default:"false"`
+	// EnableOpencodeSession OpenCode Go 第三方客户端标识：每个聊天请求携带
+	// x-opencode-session 请求头（值 = 会话标识，同一会话稳定），供网关做路由与
+	// 提示缓存优化（默认关闭；仅对 OpenCode Go 端点有意义）。
+	EnableOpencodeSession bool `default:"false"`
 }
 
 // ModelConfig 单个模型配置结构

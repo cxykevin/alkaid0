@@ -59,7 +59,7 @@ func SummaryFor(ctx context.Context, db *gorm.DB, chatID uint32, agentID string,
 			// 对于总结来说，通常只需要最终内容
 		}
 		return nil
-	})
+	}, RequestOptions{OpencodeSession: build.OpencodeSessionID(*modelConfig, chatID)})
 	if err != nil {
 		return "", err
 	}
