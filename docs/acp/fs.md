@@ -4,9 +4,9 @@
 
 Alkaid0 提供了一组通过 ACP (Agent Client Protocol) 对服务端文件系统进行操作的接口。所有接口以 `alk.cxykevin.top/fs` 为前缀。
 
-> 除 `alk.cxykevin.top/fs/read` 外，其余接口**均需要先建立会话（session/new）** 后使用。
+> 除 `alk.cxykevin.top/fs/read` 与 `alk.cxykevin.top/fs/mkdir` 外，其余接口**均需要先建立会话（session/new）** 后使用。
 >
-> `alk.cxykevin.top/fs/read` 在不设置 `sessionId` 时，可以使用**绝对路径**进行只读访问。已设置 `sessionId` 时遵循与其他方法相同的相对路径规则。
+> `alk.cxykevin.top/fs/read` 与 `alk.cxykevin.top/fs/mkdir` 在不设置 `sessionId` 时，可以使用**绝对路径**操作（`fs/read` 为只读访问，`fs/mkdir` 仅创建目录）。已设置 `sessionId` 时遵循与其他方法相同的相对路径规则。
 
 ## 通用约束
 
@@ -21,7 +21,7 @@ Alkaid0 提供了一组通过 ACP (Agent Client Protocol) 对服务端文件系�
 - 必须在会话对应的工作目录（`cwd`）之内
 - 不能访问 `.alkaid0` 目录
 
-**无 sessionId 时（仅 `alk.cxykevin.top/fs/read` 支持）：**
+**无 sessionId 时（仅 `alk.cxykevin.top/fs/read` 与 `alk.cxykevin.top/fs/mkdir` 支持）：**
 
 - 必须是**绝对路径**（以 `/` 或盘符开头）
 - 不能访问系统敏感路径（Linux: `/etc` 及子路径、Windows: `C:\ProgramData` 及子路径）
@@ -46,7 +46,7 @@ Alkaid0 提供了一组通过 ACP (Agent Client Protocol) 对服务端文件系�
 | `alk.cxykevin.top/fs/stat` | 获取文件/文件夹信息 |
 | `alk.cxykevin.top/fs/read` | 读取文件内容或列出目录（`sessionId` 可选） |
 | `alk.cxykevin.top/fs/write` | 写入文件（不存在则创建） |
-| `alk.cxykevin.top/fs/mkdir` | 递归创建目录 |
+| `alk.cxykevin.top/fs/mkdir` | 递归创建目录（`sessionId` 可选） |
 | `alk.cxykevin.top/fs/rm` | 递归删除文件或目录 |
 | `alk.cxykevin.top/fs/chmod` | 更改文件权限 |
 | `alk.cxykevin.top/fs/chown` | 更改文件所有者 |
@@ -217,6 +217,12 @@ Alkaid0 提供了一组通过 ACP (Agent Client Protocol) 对服务端文件系�
 
 递归创建目录（类似 `mkdir -p`）。
 
+`sessionId` 为可选参数。设置/不设置时行为不同：
+
+**有 `sessionId`：** 使用相对路径在会话工作目录内创建（同其他方法）。
+
+**无 `sessionId`：** 使用绝对路径创建任意目录（系统敏感路径除外），会自动创建缺失的父目录。适用于无上下文的目录初始化场景。
+
 ### 请求
 
 ```json
@@ -226,8 +232,14 @@ Alkaid0 提供了一组通过 ACP (Agent Client Protocol) 对服务端文件系�
 }
 ```
 
-- `sessionId` ***string***: 会话 ID。
-- `path` ***string***: 相对路径。
+```json
+{
+    "path": "/home/user/project/src/components/utils"
+}
+```
+
+- `sessionId` ***string?***: 会话 ID（可选）。未设置时 `path` 必须为绝对路径。
+- `path` ***string***: 目录路径。有 sessionId 时使用相对路径，无 sessionId 时使用绝对路径；不能为空（不会把空路径当成要创建的目录）。
 
 ### 响应
 

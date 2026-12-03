@@ -285,15 +285,14 @@ func TestFsOpVoidWithTimeout_Timeout(t *testing.T) {
 // ---- Handler 参数验证测试 ----
 
 func TestFsValidation_EmptySessionID(t *testing.T) {
-	// 所有写操作 handler 在 sessionId 为空时都应该返回错误
-	// FsRead 是唯一允许 sessionId 为空的方法（仅读操作，绝对路径）
+	// 其余写操作 handler 在 sessionId 为空时都应该返回错误
+	// FsRead 与 FsMkdir 允许 sessionId 为空（无会话模式下仅接受绝对路径）
 	handlers := []struct {
 		name string
 		call func() error
 	}{
 		{"stat", func() error { _, err := FsStat(FsCommonRequest{SessionID: ""}, nil, 1); return err }},
 		{"write", func() error { _, err := FsWrite(FsWriteRequest{SessionID: ""}, nil, 1); return err }},
-		{"mkdir", func() error { _, err := FsMkdir(FsCommonRequest{SessionID: ""}, nil, 1); return err }},
 		{"rm", func() error { _, err := FsRm(FsCommonRequest{SessionID: ""}, nil, 1); return err }},
 		{"chmod", func() error { _, err := FsChmod(FsChmodRequest{SessionID: ""}, nil, 1); return err }},
 		{"chown", func() error { _, err := FsChown(FsChownRequest{SessionID: ""}, nil, 1); return err }},
@@ -907,6 +906,64 @@ func TestFsMkdir_Recursive(t *testing.T) {
 	}
 	if !info.IsDir() {
 		t.Errorf("should be a directory")
+	}
+}
+
+// ---- FsMkdir 无会话模式测试 ----
+
+func TestFsMkdir_NoSession_AbsolutePath(t *testing.T) {
+	// 不设置 sessionId，使用绝对路径创建目录（含多级父目录）
+	target := filepath.Join(t.TempDir(), "a", "b", "c")
+
+	_, err := FsMkdir(FsCommonRequest{Path: target}, nil, 1)
+	if err != nil {
+		t.Fatalf("FsMkdir without sessionId failed: %v", err)
+	}
+
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatalf("stat created dir failed: %v", err)
+	}
+	if !info.IsDir() {
+		t.Errorf("created path should be a directory")
+	}
+}
+
+func TestFsMkdir_NoSession_RelativePath(t *testing.T) {
+	// 不设置 sessionId 时，相对路径应被拒绝
+	_, err := FsMkdir(FsCommonRequest{Path: "relative/dir"}, nil, 1)
+	if err == nil || !strings.Contains(err.Error(), "absolute path") {
+		t.Errorf("expected error for relative path without sessionId, got %v", err)
+	}
+}
+
+func TestFsMkdir_NoSession_BlockedPath(t *testing.T) {
+	// 屏蔽路径在创建前就被拒绝，不会真的落盘
+	blocked := "/etc/alkaid0_fs_mkdir_should_not_exist"
+	if runtime.GOOS == "windows" {
+		blocked = `C:\ProgramData\alkaid0_fs_mkdir_should_not_exist`
+	}
+	_, err := FsMkdir(FsCommonRequest{Path: blocked}, nil, 1)
+	if err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Errorf("expected blocked path error for %q, got %v", blocked, err)
+	}
+}
+
+func TestFsMkdir_NoSession_EmptyPath(t *testing.T) {
+	// 不设置 sessionId 且 path 为空应报错（不能变成创建根目录）
+	_, err := FsMkdir(FsCommonRequest{}, nil, 1)
+	if err == nil || !strings.Contains(err.Error(), "path must not be empty") {
+		t.Errorf("expected empty path error, got %v", err)
+	}
+}
+
+func TestFsMkdir_WithSession_AbsolutePath(t *testing.T) {
+	// 有 sessionId 时绝对路径应被拒绝
+	tmpDir := t.TempDir()
+	sessionID := registerTestSession(t, tmpDir, 1)
+	_, err := FsMkdir(FsCommonRequest{SessionID: sessionID, Path: filepath.Join(tmpDir, "abs")}, nil, 1)
+	if err == nil || !strings.Contains(err.Error(), "path must be relative") {
+		t.Errorf("expected rejection of absolute path with sessionId, got %v", err)
 	}
 }
 

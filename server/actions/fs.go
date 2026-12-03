@@ -734,18 +734,23 @@ func FsWrite(req FsWriteRequest, _ func(string, any, *string) error, _ uint64) (
 	return FsWriteResponse{BytesWritten: bytesWritten}, nil
 }
 
-// FsMkdir 递归创建目录
+// FsMkdir 递归创建目录。
+// sessionId 可选：
+//   - 设置 sessionId：仅接受相对路径，在会话工作目录内创建
+//   - 不设置 sessionId：仅接受绝对路径，不能创建屏蔽路径（Linux: /etc 及子路径、
+//     Windows: C:\ProgramData 及子路径）下的目录
 func FsMkdir(req FsCommonRequest, _ func(string, any, *string) error, _ uint64) (u.H, error) {
-	if req.SessionID == "" {
-		return u.H{}, fmt.Errorf("sessionId is required")
-	}
 	if err := requirePath(req.Path); err != nil {
 		return u.H{}, err
 	}
 
-	cwd, _, err := sessionID2Cwd(req.SessionID)
-	if err != nil {
-		return u.H{}, fmt.Errorf("invalid sessionId: %v", err)
+	var cwd string
+	if req.SessionID != "" {
+		var err error
+		cwd, _, err = sessionID2Cwd(req.SessionID)
+		if err != nil {
+			return u.H{}, fmt.Errorf("invalid sessionId: %v", err)
+		}
 	}
 
 	fullPath, err := validatePath(cwd, req.Path)
