@@ -2238,6 +2238,8 @@ func SessionNew(req SessionNewRequest, call func(string, any, *string) error, co
 	pushMsgQueueSnapshotToConn(connID, sessionID, call)
 	// 建连后补推一次 goal 快照（空 goal 也推，客户端据此确认未设置）。
 	pushGoalToConn(sessionID, call, sess)
+	// 建连后主动补推后台运行模式（进程内状态，不随 resume 重放）。
+	pushBackgroundToConn(sessionID, call, sess)
 	// 新会话通常空闲，但仍补发一次状态，保证客户端状态与 worker 随后可能派发
 	// 的队列项一致（与 SessionResume 相同，见 syncSessionStateToConn）。
 	syncSessionStateToConn(sessionID, call, sess)
@@ -2445,6 +2447,8 @@ func SessionResume(req SessionResumeRequest, call func(string, any, *string) err
 	pushMsgQueueSnapshotToConn(connID, req.SessionID, call)
 	// 建连后补推一次 goal 快照（空 goal 也推，客户端据此确认未设置）。
 	pushGoalToConn(req.SessionID, call, sess)
+	// 建连后主动补推后台运行模式（进程内状态，不随 resume 重放）。
+	pushBackgroundToConn(req.SessionID, call, sess)
 	// 建连后补发会话当前状态。state_update 是纯事件、不会随 resume 重放：
 	// 一轮在旧连接上开始时广播的 running 新连接永远收不到——若服务端仍在跑
 	// （断连后回合继续、/background、cron 回合等），客户端会一直显示空闲，

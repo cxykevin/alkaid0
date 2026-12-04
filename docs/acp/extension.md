@@ -53,11 +53,14 @@ alkaid0 对于客户端并 **不强制** 要求客户端初始化，这与 [ACP 
   "alk.cxykevin.top/msgqueue": {},
   "alk.cxykevin.top/cron": {},
   "alk.cxykevin.top/goal": {},
+  "alk.cxykevin.top/background": {},
   "alk.cxykevin.top/role": {}
 }
 ```
 
 `alk.cxykevin.top/goal` 表示服务端支持会话 goal 的读写与推送（`.../session/goal/get`、`.../session/goal/set`，以及 `session/update` 中的 `alk.cxykevin.top/session/goal` 快照事件，见 §2.9/§3.12）。goal 推送与请求重试通知（§2.10）都是普通 `session/update` 通知，不要求客户端在 `initialize` 中声明能力。
+
+`alk.cxykevin.top/background` 表示服务端支持会话后台运行模式（`/background on|off`）的推送：变更时向会话所有连接广播，`session/new` 与 `session/resume` 建连时向该连接补推一次快照（`session/update` 中的 `alk.cxykevin.top/session/background`，见 §2.11）。客户端不再需要轮询 `.../session/get_background`；该 RPC 仅为旧客户端保留。与 goal 一样，不要求客户端在 `initialize` 中声明能力。
 
 `alk.cxykevin.top/msgqueue` 表示服务端支持会话消息队列。**客户端必须在自己的 `initialize` 请求 `capabilities` 顶层显式声明同名键**（值为 `{}` 或 `true`；缺失、`false` 或 `null` 均视为不支持），服务端才会向该连接推送队列事件（见 §2.8）。未声明的客户端不会收到任何 `msgqueue` 推送，但其 `session/prompt` 仍然可用：提交时服务端会走「终止当前生成 + 合并发送」的降级路径（见 §2.8 末尾）。
 
@@ -294,6 +297,34 @@ alkaid0 现在遵循 ACP v2 标准事件，且字段置于 update 对象**顶层
 - 未设置 goal 的会话最多重试 3 次（1s / 2s / 4s）；设置了 goal 的会话不限制次数，退避按 2 的幂递增（仅防溢出）。
 - 余额/额度类不可恢复错误（`balance`、`quota`、`欠费` 等关键词）不重试，直接以该错误结束本轮。
 - 用户取消、上层 context 超时、或流式响应已开始（`responseStarted`）时不重试。
+
+### 2.11. `alk.cxykevin.top/session/background`
+
+会话后台运行模式（`/background`）快照通知。后台模式为**进程内状态**（不落库，服务进程重启或会话冷加载后为 `false`），控制会话在所有客户端断开后是否继续保持活跃回合。能力标记 `alk.cxykevin.top/background`（见 §1.1）。
+
+- `sessionUpdate` ***string***：固定为 `alk.cxykevin.top/session/background`。
+- `background` ***boolean***：当前后台模式是否开启。
+
+触发时机：
+
+- `/background on|off` 修改后，向会话所有连接广播（包括发起命令的连接）。`/background` 是静默命令（不产生 `user_message`、不广播 `running`/`idle`），但本快照事件照常推送。
+- `session/new` 与 `session/resume` 建连后向该连接补推一次当前状态（`false` 也推，客户端据此初始化/清除旧缓存）。
+
+语义：
+
+- 客户端应以本事件为准维护后台模式展示，**不再轮询** `alk.cxykevin.top/session/get_background`（该 RPC 仅为旧客户端保留，见 §3.7）。
+- 本事件不进入消息时间线、不触发模型回合，也不改变回合状态。
+- 后台模式只在会话加载期间有效；会话被释放后重新 resume 时，服务端补推的值为当前的 `false`。
+
+```json
+{
+  "sessionId": "sess_1:/workspace",
+  "update": {
+    "sessionUpdate": "alk.cxykevin.top/session/background",
+    "background": true
+  }
+}
+```
 
 ## 3. 方法扩展
 
@@ -638,6 +669,8 @@ workflow 终端的临时对象内容不是原始 stdout，而是按事件流渲�
 - `sessionId` ***string***: 会话 ID。
 
 查询会话后台运行模式（`background` 布尔）与当前推理强度（`effort`，`unset`/`low`/`medium`/`high`/`max`/`xhigh`）。推理强度也可经 `session/set_config_option`（`configId: "thought_level"`）修改。
+
+> 后台模式已改为**主动推送**：`/background` 变更与建连时服务端都会广播 `alk.cxykevin.top/session/background`（§2.11）。`get_background` 仅为兼容旧客户端保留，新客户端不应再轮询它。
 
 ### 3.8. `alk.cxykevin.top/list_subagent`
 

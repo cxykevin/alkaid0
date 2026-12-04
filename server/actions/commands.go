@@ -35,6 +35,8 @@ type cmdObj struct {
 	// user_message，也不广播 running/idle 状态更新。用于只修改服务端本地状态、
 	// 不参与对话的命令（如 /background）：既不在会话时间线里留下命令痕迹，
 	// 也不会打断正在进行的回合的客户端状态。命令错误仍经 RPC 返回给调用方。
+	// 命令自身仍可主动推送状态快照（如 /background 的
+	// alk.cxykevin.top/session/background），这类事件不影响回合状态。
 	Silent bool
 	// Hidden 为 true 时，命令不进入 available_commands_update 与 /help 列表
 	// （内部命令，仍可由客户端正常调用，如 /__alk_rewind）。
@@ -193,12 +195,15 @@ var commandMaps = map[string]*cmdObj{
 		Silent:      true,
 		Function: func(obj *sessionObj, arg string) (bool, error) {
 			arg = strings.TrimSpace(strings.ToLower(arg))
+			sessionID := cwd2SessionID(obj.cwd, obj.id)
 			switch arg {
 			case "on":
 				obj.background = true
+				broadcastBackgroundUpdate(sessionID, true)
 				return false, nil
 			case "off":
 				obj.background = false
+				broadcastBackgroundUpdate(sessionID, false)
 				return false, nil
 			default:
 				return false, fmt.Errorf("Usage: /background on|off")
