@@ -513,7 +513,7 @@ func TestServiceListEnded(t *testing.T) {
 		<-runningJob.Done()
 	})
 
-	ended := Default.ListEnded(sessionID)
+	ended := Default.ListEnded(foregroundJob.Workspace, sessionID)
 	byID := make(map[string]*Job, len(ended))
 	for _, job := range ended {
 		byID[job.ID] = job
@@ -819,7 +819,7 @@ func TestServiceListEndedKilled(t *testing.T) {
 	}
 	<-job.Done()
 
-	ended := Default.ListEnded(sessionID)
+	ended := Default.ListEnded(job.Workspace, sessionID)
 	found := false
 	for _, item := range ended {
 		if item.ID == job.ID {
@@ -832,4 +832,70 @@ func TestServiceListEndedKilled(t *testing.T) {
 	if !found {
 		t.Errorf("expected killed job %s in ended list", job.ID)
 	}
+}
+
+// TestServiceListFiltersByWorkspace 回归：终端列表必须同时按工作目录与会话过滤。
+//
+// 聊天 ID 只在单个工作目录的数据库里唯一，不同工作目录的同号会话会共用
+// sessionID；修复前只按 sessionID 过滤，会把别的目录正在运行的终端返回给
+// 本会话，导致终端广播串会话。
+func TestServiceListFiltersByWorkspace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("跳过 Windows")
+	}
+
+	const sessionID uint32 = 4250
+	workspaceA := t.TempDir()
+	workspaceB := t.TempDir()
+	ctx := context.Background()
+
+	submit := func(workspace, command string) *Job {
+		t.Helper()
+		req := testRunRequest(command)
+		req.SessionID = sessionID
+		req.Workspace = workspace
+		job, err := Default.Submit(ctx, req)
+		if err != nil {
+			t.Fatalf("Submit(%s) failed: %v", command, err)
+		}
+		return job
+	}
+
+	jobA := submit(workspaceA, "echo workspace-a")
+	jobA.Wait(ctx)
+	jobB := submit(workspaceB, "echo workspace-b")
+	jobB.Wait(ctx)
+
+	// 工作目录 B 中保留一个运行中的任务，用于验证 Active 的工作目录过滤。
+	runningB := submit(workspaceB, "sleep 5")
+	t.Cleanup(func() {
+		_ = Default.Kill(workspaceB, runningB.ID)
+		<-runningB.Done()
+	})
+
+	endedA := Default.ListEnded(workspaceA, sessionID)
+	if len(endedA) != 1 || endedA[0] != jobA {
+		t.Errorf("ListEnded(workspaceA) = %v, want only %s", jobIDs(endedA), jobA.ID)
+	}
+	endedB := Default.ListEnded(workspaceB, sessionID)
+	if len(endedB) != 1 || endedB[0] != jobB {
+		t.Errorf("ListEnded(workspaceB) = %v, want only %s", jobIDs(endedB), jobB.ID)
+	}
+
+	activeA := Default.ListActive(workspaceA, sessionID)
+	if len(activeA) != 0 {
+		t.Errorf("ListActive(workspaceA) 不应包含其它工作目录的运行任务，got %v", jobIDs(activeA))
+	}
+	activeB := Default.ListActive(workspaceB, sessionID)
+	if len(activeB) != 1 || activeB[0] != runningB {
+		t.Errorf("ListActive(workspaceB) = %v, want only %s", jobIDs(activeB), runningB.ID)
+	}
+}
+
+func jobIDs(jobs []*Job) []string {
+	ids := make([]string, 0, len(jobs))
+	for _, job := range jobs {
+		ids = append(ids, job.ID)
+	}
+	return ids
 }

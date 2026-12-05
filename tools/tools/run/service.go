@@ -373,12 +373,14 @@ type statusReq struct {
 }
 
 type activeReq struct {
+	workspace string
 	sessionID uint32
 	resp      chan []*Job
 }
 
 // endedReq 查询已结束任务（terminal/history 私有接口使用）。
 type endedReq struct {
+	workspace string
 	sessionID uint32
 	resp      chan []*Job
 }
@@ -569,22 +571,28 @@ func (s *Service) Status(workspace, id string) *Job {
 	return <-resp
 }
 
-// Active returns a snapshot of running jobs owned by sessionID.
-func (s *Service) Active(sessionID uint32) []*Job {
+// Active returns a snapshot of running jobs owned by (workspace, sessionID).
+//
+// workspace 必须与 sessionID 一起用于过滤：会话 ID 只在单个工作目录的数据库里
+// 唯一，不同工作目录的同号会话（chat 1）会共用同一个 sessionID 值；只按
+// sessionID 过滤会把别的目录正在运行的终端返回给本会话（终端广播串会话）。
+func (s *Service) Active(workspace string, sessionID uint32) []*Job {
 	resp := make(chan []*Job, 1)
-	s.reqChan <- &activeReq{sessionID: sessionID, resp: resp}
+	s.reqChan <- &activeReq{workspace: workspace, sessionID: sessionID, resp: resp}
 	return <-resp
 }
 
 // ListActive is the descriptive alias for Active.
-func (s *Service) ListActive(sessionID uint32) []*Job { return s.Active(sessionID) }
+func (s *Service) ListActive(workspace string, sessionID uint32) []*Job {
+	return s.Active(workspace, sessionID)
+}
 
-// ListEnded returns ended jobs (finished or killed) owned by sessionID.
+// ListEnded returns ended jobs (finished or killed) owned by (workspace, sessionID).
 // The content of each job is the final terminal snapshot written when the
 // command ended, which is the same data the terminal full push carries.
-func (s *Service) ListEnded(sessionID uint32) []*Job {
+func (s *Service) ListEnded(workspace string, sessionID uint32) []*Job {
 	resp := make(chan []*Job, 1)
-	s.reqChan <- &endedReq{sessionID: sessionID, resp: resp}
+	s.reqChan <- &endedReq{workspace: workspace, sessionID: sessionID, resp: resp}
 	return <-resp
 }
 
@@ -595,11 +603,17 @@ func (s *Service) Stop(sessionID uint32, workspace, id string) error {
 	return <-resp
 }
 
-func (s *Service) doActive(sessionID uint32) []*Job {
+func (s *Service) doActive(workspace string, sessionID uint32) []*Job {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	jobs := make([]*Job, 0, len(s.active))
 	for _, job := range s.active {
+		// workspace 必须参与过滤：聊天 ID 只在单个工作目录的库里唯一，
+		// 不同目录的同号会话会共用 sessionID，只按 sessionID 会把别的目录
+		// 正在运行的终端返回给本会话（终端广播串会话）。
+		if job.Workspace != workspace {
+			continue
+		}
 		if sessionID == 0 || job.SessionID == sessionID {
 			jobs = append(jobs, job)
 		}
@@ -607,12 +621,15 @@ func (s *Service) doActive(sessionID uint32) []*Job {
 	return jobs
 }
 
-// doListEnded 收集指定会话中已结束（非 running）的任务。
-func (s *Service) doListEnded(sessionID uint32) []*Job {
+// doListEnded 收集指定（工作目录, 会话）中已结束（非 running）的任务。
+func (s *Service) doListEnded(workspace string, sessionID uint32) []*Job {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	jobs := make([]*Job, 0, len(s.jobs))
 	for _, job := range s.jobs {
+		if job.Workspace != workspace {
+			continue
+		}
 		if job.SessionID != sessionID || job.Status() == JobRunning {
 			continue
 		}
@@ -646,9 +663,9 @@ func (s *Service) loop() {
 		case *statusReq:
 			r.resp <- s.doStatus(r.workspace, r.id)
 		case *activeReq:
-			r.resp <- s.doActive(r.sessionID)
+			r.resp <- s.doActive(r.workspace, r.sessionID)
 		case *endedReq:
-			r.resp <- s.doListEnded(r.sessionID)
+			r.resp <- s.doListEnded(r.workspace, r.sessionID)
 		case *stopReq:
 			r.resp <- s.doStop(r.sessionID, r.workspace, r.id)
 		}

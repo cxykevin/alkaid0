@@ -249,6 +249,32 @@ scan:
 				Role:    msgRole[v.Type],
 				Content: "",
 			}
+			// 工具结果行必须先按 role:"tool" 回放，不能进入下面的 Summary 分支：
+			// 历史脏数据里 Summary 可能落在工具行上，若当摘要回放就会丢掉对应的
+			// tool_call 结果，API 直接以
+			// "assistant with tool_calls must be followed by tool messages" 拒绝。
+			// summary.go 已不再把工具行选为压缩边界，这里是纵深防御。
+			if v.Type == structs.MessagesRoleTool {
+				// 原生模式：工具结果按 id 拆分为多条 role:"tool" 消息，严格配对——
+				// 结果 id 必须命中全部回放轮次的 assistant 工具调用集合（丢弃孤立的
+				// 幽灵结果）。被终止调用的占位结果由 assistant 分支补齐。
+				// PushFront 正序：多条需倒序 push。
+				results, err := parseStoredToolResults(v.Delta)
+				if err == nil && len(results) > 0 {
+					for _, r := range slices.Backward(results) {
+						if _, ok := toolCallIDs[r.ID]; !ok {
+							continue
+						}
+						responseDeltaList.PushFront(reqStruct.Message{
+							Role:       reqStruct.RoleTool,
+							Content:    r.Return,
+							ToolCallID: r.ID,
+						})
+					}
+				}
+				// 结果消息已按 id 拆分推送（或解析失败/全部丢弃则不推送），跳过统一 push
+				continue
+			}
 			if v.Summary != "" {
 				rendered, err := prompts.Render(prompts.SummaryWrapTemplate, struct {
 					Summary string
@@ -392,27 +418,6 @@ scan:
 				} else {
 					msg.Content = v.Delta
 				}
-			}
-			if v.Type == structs.MessagesRoleTool {
-				// 原生模式：工具结果按 id 拆分为多条 role:"tool" 消息，严格配对——
-				// 结果 id 必须命中全部回放轮次的 assistant 工具调用集合（丢弃孤立的
-				// 幽灵结果）。被终止调用的占位结果由 assistant 分支补齐。
-				// PushFront 正序：多条需倒序 push。
-				results, err := parseStoredToolResults(v.Delta)
-				if err == nil && len(results) > 0 {
-					for _, r := range slices.Backward(results) {
-						if _, ok := toolCallIDs[r.ID]; !ok {
-							continue
-						}
-						responseDeltaList.PushFront(reqStruct.Message{
-							Role:       reqStruct.RoleTool,
-							Content:    r.Return,
-							ToolCallID: r.ID,
-						})
-					}
-				}
-				// 结果消息已按 id 拆分推送（或解析失败/全部丢弃则不推送），跳过统一 push
-				continue
 			}
 			if skipMsg {
 				continue

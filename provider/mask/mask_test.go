@@ -336,15 +336,24 @@ func TestDetectSessionValue(t *testing.T) {
 }
 
 func TestDetectCookieHeader(t *testing.T) {
-	spans := detectSensitive("Cookie: session=abc123def456; theme=dark", fullCfg(), nil)
-	cookieVals := map[string]bool{}
-	for _, s := range spans {
-		if s.Type == TypeCookie {
-			cookieVals[s.Original] = true
+	// Cookie 头的预筛必须大小写不敏感：HTTP 头名本身不区分大小写，
+	// 旧预筛只查小写 "ookie"，"cookie:" / "COOKIE:" 会整段跳过。
+	for _, text := range []string{
+		"Cookie: session=abc123def456; theme=dark",
+		"cookie: session=abc123def456; theme=dark",
+		"COOKIE: session=abc123def456; theme=dark",
+		"Set-Cookie: session=abc123def456; theme=dark",
+	} {
+		spans := detectSensitive(text, fullCfg(), nil)
+		cookieVals := map[string]bool{}
+		for _, s := range spans {
+			if s.Type == TypeCookie {
+				cookieVals[s.Original] = true
+			}
 		}
-	}
-	if !cookieVals["abc123def456"] {
-		t.Fatalf("cookie session value not detected: %+v", spans)
+		if !cookieVals["abc123def456"] {
+			t.Fatalf("cookie session value not detected in %q: %+v", text, spans)
+		}
 	}
 }
 

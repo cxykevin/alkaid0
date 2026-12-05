@@ -142,3 +142,15 @@ func TestStartWs_TransportEndToEnd(t *testing.T) {
 		t.Fatal("断开连接后未调用 closeConn")
 	}
 }
+
+// TestWebSocketUpgraderUsesDefaultBuffers 回归：升级器不能按 readLimit 预分配
+// 读写缓冲（16MiB × 2 / 连接）。SetReadLimit 仍然限制单条消息大小。
+func TestWebSocketUpgraderUsesDefaultBuffers(t *testing.T) {
+	if wsUpgrader.ReadBufferSize != 0 || wsUpgrader.WriteBufferSize != 0 {
+		t.Fatalf("upgrader buffers = (%d, %d), want default (0, 0)",
+			wsUpgrader.ReadBufferSize, wsUpgrader.WriteBufferSize)
+	}
+	if readLimit <= 0 {
+		t.Fatalf("readLimit = %d, want positive", readLimit)
+	}
+}

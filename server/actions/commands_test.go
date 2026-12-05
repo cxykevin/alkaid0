@@ -314,7 +314,7 @@ func TestBackgroundCommandIsSilent(t *testing.T) {
 	if err := prompt("/background on"); err != nil {
 		t.Fatalf("SessionPrompt(/background on): %v", err)
 	}
-	if !obj.background {
+	if !obj.background.Load() {
 		t.Error("/background on 应打开后台模式")
 	}
 

@@ -333,6 +333,9 @@ func (p *Object) Start(ctx context.Context) {
 						if !thinkingFlag {
 							thinkingFlag = true
 						}
+						if !responseStarted {
+							responseStarted = true
+						}
 					}
 
 					if delta != "" {

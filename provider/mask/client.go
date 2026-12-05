@@ -123,14 +123,12 @@ func (cm *ClientMasker) engineLocked() *Engine {
 	if cm.eng != nil && cm.version == v {
 		return cm.eng
 	}
-	eng := NewEngine(cm.db)
+	eng := NewEngineFor(cm.db, &configStructs.Config{DataMask: cm.cfg})
 	if eng == nil {
 		cm.eng = nil
+		cm.version = v
 		return nil
 	}
-	// NewEngine 读取的是当前全局配置；以 SetConfig 收到的配置为准，
-	// 避免热重载瞬间两处配置不一致。
-	eng.cfg = cm.cfg
 	cm.eng = eng
 	cm.version = v
 	return eng

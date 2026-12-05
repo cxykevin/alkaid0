@@ -44,7 +44,7 @@ func TestBackgroundCommandPushesUpdate(t *testing.T) {
 	if _, err := cmd.Function(obj, "on"); err != nil {
 		t.Fatalf("/background on error = %v", err)
 	}
-	if !obj.background {
+	if !obj.background.Load() {
 		t.Error("background should be true after /background on")
 	}
 
@@ -56,7 +56,7 @@ func TestBackgroundCommandPushesUpdate(t *testing.T) {
 	if _, err := cmd.Function(obj, "off"); err != nil {
 		t.Fatalf("/background off error = %v", err)
 	}
-	if obj.background {
+	if obj.background.Load() {
 		t.Error("background should be false after /background off")
 	}
 
@@ -86,7 +86,8 @@ func TestBackgroundPushToConn(t *testing.T) {
 		sessLock.Unlock()
 	})
 
-	obj := &sessionObj{cwd: "/tmp/test_background_conn", id: 88883, background: true}
+	obj := &sessionObj{cwd: "/tmp/test_background_conn", id: 88883}
+	obj.background.Store(true)
 	sessionID := cwd2SessionID(obj.cwd, obj.id)
 	sessLock.Lock()
 	sessions[sessionID] = obj
@@ -129,4 +130,23 @@ func TestBackgroundCapabilityDeclared(t *testing.T) {
 	if _, ok := AgentCapabilities["alk.cxykevin.top/background"]; !ok {
 		t.Error("AgentCapabilities 缺少 alk.cxykevin.top/background")
 	}
+}
+
+// TestBackgroundFlagConcurrentAccess 验证 background 标志的并发读写安全
+// （回归普通 bool 字段被多个 goroutine 同时读写的数据竞争）。
+func TestBackgroundFlagConcurrentAccess(t *testing.T) {
+	obj := &sessionObj{}
+	var wg sync.WaitGroup
+	for i := range 32 {
+		wg.Add(2)
+		go func(v bool) {
+			defer wg.Done()
+			obj.background.Store(v)
+		}(i%2 == 0)
+		go func() {
+			defer wg.Done()
+			_ = obj.background.Load()
+		}()
+	}
+	wg.Wait()
 }

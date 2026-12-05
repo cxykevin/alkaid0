@@ -515,3 +515,40 @@ func TestHandleRegexEdit_LiteralReplacement(t *testing.T) {
 		t.Errorf("replacement must be literal: got %q, want %q", out, want)
 	}
 }
+func TestHandleLineReplaceLineBoundary(t *testing.T) {
+	lines := []string{"a", "b", "c"}
+	for _, target := range []string{"@ln:0", "@ln:-1", "@ln:0-0"} {
+		if _, err := handleLineReplace(lines, target, "X"); err == nil {
+			t.Errorf("expected error for %s", target)
+		}
+	}
+
+	// 末尾换行不应被当成可编辑的额外一行。
+	out, err := ProcessString("a\nb\nc\n", "@ln:3", "X", true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if out != "a\nb\nX\n" {
+		t.Fatalf("trailing newline should not produce extra line, got %q", out)
+	}
+	if _, err := ProcessString("a\nb\nc\n", "@ln:4", "X", true); err == nil {
+		t.Fatalf("expected error for out of range line 4")
+	}
+}
+
+func TestHandleLineInsertLineBoundary(t *testing.T) {
+	lines := []string{"1", "2", "3"}
+	for _, target := range []string{"@insert:0", "@insert:-1"} {
+		if _, err := handleLineInsert(lines, target, "X"); err == nil {
+			t.Errorf("expected error for %s", target)
+		}
+	}
+
+	out, err := ProcessString("1\n2\n3\n", "@insert:4", "X", true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if out != "1\n2\n3\nX\n" {
+		t.Fatalf("insert at trailing line mismatch: %q", out)
+	}
+}

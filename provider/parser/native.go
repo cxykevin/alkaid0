@@ -157,21 +157,27 @@ func (a *NativeToolCallAccumulator) AddDelta(index int, id, name, arguments stri
 // dispatch 从 libjson 提取当前参数并派发：未完整 → Func(_, false) 流式预览；
 // 完整 → Func(_, true) 并记入 solved（仅首次）。
 func (a *NativeToolCallAccumulator) dispatch(state *nativeCallState) error {
-	root := state.jsonParser.FullCallingObject
-	if root == nil {
-		return nil
-	}
 	var params map[string]*any
 	var complete bool
-	switch v := (*root).(type) {
-	case map[string]*any:
-		params = v
+	if state.jsonParser == nil {
+		// 无 arguments 的零参数调用：参数按空对象处理。
+		params = map[string]*any{}
 		complete = true
-	case json.ObjectSlot:
-		params = map[string]*any(v)
-		complete = false
-	default:
-		return nil
+	} else {
+		root := state.jsonParser.FullCallingObject
+		if root == nil {
+			return nil
+		}
+		switch v := (*root).(type) {
+		case map[string]*any:
+			params = v
+			complete = true
+		case json.ObjectSlot:
+			params = map[string]*any(v)
+			complete = false
+		default:
+			return nil
+		}
 	}
 	if state.id == "" || state.name == "" || state.toolID < 0 {
 		return nil
@@ -220,7 +226,16 @@ func (a *NativeToolCallAccumulator) dispatch(state *nativeCallState) error {
 // 已解析的正文与其他调用会一起丢失。
 func (a *NativeToolCallAccumulator) DoneToken() error {
 	for _, state := range a.order {
-		if state == nil || state.invalid || state.finalized || state.jsonParser == nil {
+		if state == nil || state.invalid || state.finalized {
+			continue
+		}
+		// 零参数调用：网关只下发 id/name，没有 arguments 时 jsonParser 始终为 nil。
+		// 这类调用必须按空参数对象 `{}` 派发，否则会被静默丢弃。
+		if state.jsonParser == nil {
+			logger.Debug("native tool call: zero-argument call id=%s name=%s", state.id, state.name)
+			if err := a.dispatch(state); err != nil {
+				return err
+			}
 			continue
 		}
 		if err := state.jsonParser.DoneToken(); err != nil {

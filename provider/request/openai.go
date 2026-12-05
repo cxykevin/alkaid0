@@ -20,12 +20,15 @@ import (
 
 var logger *log.LogsObj
 var httpClient = &http.Client{
-	Timeout: Timeout,
+	// 不再设置 Client.Timeout：它会按“整个请求（含流式响应体）”计时，
+	// 长流在 120s 处被强行截断。这里只限制等待响应头的时间，流式正文本轮由
+	// 调用方 context（responseCtx / 用户取消）控制。
 	Transport: &http.Transport{
-		MaxIdleConns:        2,
-		MaxIdleConnsPerHost: 1,
-		IdleConnTimeout:     30 * time.Second,
-		DisableCompression:  false,
+		MaxIdleConns:          2,
+		MaxIdleConnsPerHost:   1,
+		IdleConnTimeout:       30 * time.Second,
+		DisableCompression:    false,
+		ResponseHeaderTimeout: Timeout,
 	},
 }
 
@@ -33,9 +36,10 @@ func init() {
 	logger = log.New("request")
 }
 
-// ErrRequestTimeout 表示请求被客户端自身的超时（httpClient.Timeout，120s）中断，
-// 与用户主动取消（context.Canceled）及上层 context 超时区分开：
+// ErrRequestTimeout 表示客户端传输层超时（当前为等待响应头的 ResponseHeaderTimeout，
+// 120s）中断，与用户主动取消（context.Canceled）及上层 context 超时区分开：
 // 调用方据此决定是否重试，而不是误报"用户停止"。
+// 注意流式正文本轮不设总超时，由调用方 context 控制（见 httpClient）。
 var ErrRequestTimeout = errors.New("request timed out")
 
 // classifyTransportError 区分"用户/上层取消"与"客户端自身超时"。

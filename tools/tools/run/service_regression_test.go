@@ -113,7 +113,7 @@ func TestPanickedJobLeavesActive(t *testing.T) {
 	if job.Status() == JobRunning {
 		t.Errorf("panic 后 job 状态仍为 running")
 	}
-	for _, active := range Default.Active(sessionID) {
+	for _, active := range Default.Active(job.Workspace, sessionID) {
 		if active == job {
 			t.Fatalf("panic 的任务仍滞留在 active（终端列表会一直显示 running）")
 		}

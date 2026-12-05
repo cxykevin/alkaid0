@@ -168,7 +168,7 @@ func detectSensitive(text string, cfg *configStructs.DataMaskConfig, maskToOrig 
 	}
 	// Cookie/Set-Cookie 头必然包含 "ookie"：正文里几乎不出现，先用一次廉价查找
 	// 跳过整条多行正则（它对每个字节位置都要尝试 ^\s* 锚点）。
-	if cfg.MaskSession && strings.Contains(text, "ookie") {
+	if cfg.MaskSession && containsFold(text, "cookie") {
 		spans = append(spans, detectCookieHeader(text)...)
 	}
 	if cfg.MaskAPIKey {

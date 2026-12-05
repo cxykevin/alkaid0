@@ -288,3 +288,19 @@ func TestSimpleOpenAIRequest_NonStreamMessageField(t *testing.T) {
 		t.Errorf("callback must receive the non-stream message content, got %q", got)
 	}
 }
+
+// TestHTTPClientTimeout 验证客户端不再设置总超时（流式响应体由 context 控制），
+// 仅保留等待响应头的 ResponseHeaderTimeout。回归此前 Client.Timeout=120s
+// 把长流在 120s 处强行截断的问题。
+func TestHTTPClientTimeout(t *testing.T) {
+	if httpClient.Timeout != 0 {
+		t.Fatalf("httpClient.Timeout = %v, want 0", httpClient.Timeout)
+	}
+	tr, ok := httpClient.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("httpClient.Transport type = %T", httpClient.Transport)
+	}
+	if tr.ResponseHeaderTimeout != Timeout {
+		t.Fatalf("ResponseHeaderTimeout = %v, want %v", tr.ResponseHeaderTimeout, Timeout)
+	}
+}

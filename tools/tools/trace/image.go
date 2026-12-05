@@ -100,9 +100,27 @@ func saveImageFromPath(session *structs.Chats, nowpath, path string) (imagestore
 	if err := u.EnsureWorkspacePathAllowingScratch(nowpath, path2); err != nil {
 		return imagestore.Image{}, "", err
 	}
+	// 图片路径同样必须走常规文件 + 大小校验：os.ReadFile 在 FIFO 上会永久阻塞，
+	// 超大文件会把整份内容读进内存后才发现超过 imagestore.MaxImageBytes。
+	info, err := os.Stat(path2)
+	if err != nil {
+		return imagestore.Image{}, "", err
+	}
+	if !info.Mode().IsRegular() {
+		return imagestore.Image{}, "", fmt.Errorf("image path is not a regular file")
+	}
+	if info.Size() > imagestore.MaxImageBytes {
+		return imagestore.Image{}, "", fmt.Errorf("image too large: %d bytes (max %d)", info.Size(), imagestore.MaxImageBytes)
+	}
+	if err := session.GetContext().Err(); err != nil {
+		return imagestore.Image{}, "", fmt.Errorf("image read cancelled: %w", err)
+	}
 	data, err := os.ReadFile(path2)
 	if err != nil {
 		return imagestore.Image{}, "", err
+	}
+	if err := session.GetContext().Err(); err != nil {
+		return imagestore.Image{}, "", fmt.Errorf("image read cancelled: %w", err)
 	}
 	im, err := imagestore.Save(root, data, maxDim)
 	if err != nil {

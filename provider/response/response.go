@@ -80,7 +80,9 @@ func (p *Solver) AddNativeToolCallDelta(deltas []structs.StreamToolCall) error {
 			arguments = d.Function.Arguments
 		}
 		if err := p.nativeAcc.AddDelta(d.Index, d.ID, name, arguments); err != nil {
-			return err
+			// 单个调用的派发失败（如工具 Func 返回错误）不能中止整批：
+			// 已解析的其它调用与正文都要继续走完收尾。
+			logger.Warn("native tool call delta failed for id=%s name=%s (isolated): %v", d.ID, name, err)
 		}
 	}
 	return nil

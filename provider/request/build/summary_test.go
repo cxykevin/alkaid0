@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/cxykevin/alkaid0/config"
+	cfgStruct "github.com/cxykevin/alkaid0/config/structs"
+	"github.com/cxykevin/alkaid0/provider/parser"
 	reqStruct "github.com/cxykevin/alkaid0/provider/request/structs"
 	"github.com/cxykevin/alkaid0/storage/structs"
 )
@@ -800,5 +802,73 @@ func TestSummary_WindowLimit(t *testing.T) {
 		if strings.Contains(all, fmt.Sprintf("old-%03d", i)) {
 			t.Errorf("old-%03d is outside the summary window and must be excluded", i)
 		}
+	}
+}
+
+// TestSummary_SkipsToolRowAsBoundary 回归：压缩边界（lastMsgID）不能选中工具结果行。
+// 摘要写到工具行后，请求体会把该行当摘要回放、丢掉对应的 role:"tool" 结果，
+// API 直接以 "assistant with tool_calls must be followed by tool messages" 拒绝。
+func TestSummary_SkipsToolRowAsBoundary(t *testing.T) {
+	setupTestConfig()
+	db := setupTestDB(t)
+	config.GlobalConfig.Agent.SummaryModel = 1
+
+	const chatID = 91
+	create := func(m structs.Messages) structs.Messages {
+		t.Helper()
+		m.ChatID = chatID
+		if err := db.Create(&m).Error; err != nil {
+			t.Fatalf("create message: %v", err)
+		}
+		return m
+	}
+	create(structs.Messages{Type: structs.MessagesRoleUser, Delta: "before-boundary"})
+	assistant := create(structs.Messages{
+		Type:                  structs.MessagesRoleAgent,
+		ToolCallingJSONString: `[{"name":"time","id":"call_1","parameters":{}}]`,
+	})
+	tool := create(structs.Messages{
+		Type:  structs.MessagesRoleTool,
+		Delta: `[{"name":"time","id":"call_1","return":"tool-result"}]`,
+	})
+	for i := range 6 {
+		create(structs.Messages{Type: structs.MessagesRoleUser, Delta: fmt.Sprintf("recent-%d", i)})
+	}
+
+	lastMsgID, _, err := Summary(chatID, "", db)
+	if err != nil {
+		t.Fatalf("Summary: %v", err)
+	}
+	if lastMsgID == tool.ID {
+		t.Fatalf("压缩边界选中了工具结果行 %d", tool.ID)
+	}
+	if lastMsgID != assistant.ID {
+		t.Fatalf("lastMsgID = %d, want assistant %d（跳过工具行后的下一条）", lastMsgID, assistant.ID)
+	}
+
+	// 把摘要写到边界消息上（与线上压缩流程一致），回放必须包含摘要并截断更旧消息。
+	if err := db.Model(&structs.Messages{}).Where("id = ?", lastMsgID).
+		Update("summary", "COMPRESSED_SUMMARY").Error; err != nil {
+		t.Fatalf("update summary: %v", err)
+	}
+	toolsList := []*parser.ToolsDefine{}
+	request, err := RequestBody(chatID, 1, "", &toolsList, db, "", "", cfgStruct.AgentConfig{}, &structs.Chats{})
+	if err != nil {
+		t.Fatalf("RequestBody: %v", err)
+	}
+	foundSummary, foundOld := false, false
+	for _, m := range request.Messages {
+		if strings.Contains(m.Content, "COMPRESSED_SUMMARY") {
+			foundSummary = true
+		}
+		if strings.Contains(m.Content, "before-boundary") {
+			foundOld = true
+		}
+	}
+	if !foundSummary {
+		t.Error("摘要文本没有进入请求")
+	}
+	if foundOld {
+		t.Error("边界之前的消息不应回放")
 	}
 }

@@ -470,3 +470,21 @@ func TestCopyWithProgressCloneFallback(t *testing.T) {
 		t.Fatal("fallback copied content mismatch")
 	}
 }
+func TestCopyWithProgressRejectsSameFile(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.bin")
+	content := []byte("payload")
+	if err := os.WriteFile(src, content, 0o644); err != nil {
+		t.Fatalf("write source: %v", err)
+	}
+	if err := CopyWithProgress(src, src, nil); err == nil {
+		t.Fatal("expected error when source and destination are the same file")
+	}
+	got, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("read source: %v", err)
+	}
+	if !bytes.Equal(got, content) {
+		t.Fatalf("source file was modified: %q", got)
+	}
+}

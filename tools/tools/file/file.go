@@ -237,6 +237,19 @@ func runFile(session *structs.Chats, args map[string]*any, cross []*any) (bool, 
 		srcInfo = linkInfo
 	}
 
+	// 同一 inode 的不同字面路径（符号链接、硬链接、大小写不敏感文件系统）：
+	// copy 会先 O_TRUNC 目标再读源，把源文件清空；move 会覆盖/搬走源本身；
+	// link 会产生自引用。samePath 只比较词法路径，这里必须在分支前用
+	// os.SameFile 拒绝，否则会静默丢数据。
+	// link 的 dst 已存在时由 link 分支给出更准确的 "destination already exists"
+	// （符号链接到源时两者也指向同一 inode）；copy/move 才需要这里的同 inode 防护。
+	if op != "link" && !dstIsTrash && !dstIsTerminal {
+		if dstAbs, derr := resolveWorkspaceDst(workspace, dst); derr == nil &&
+			!samePath(srcAbs, dstAbs) && sameFile(srcAbs, dstAbs) {
+			return fail(cross, "src and dst refer to the same file")
+		}
+	}
+
 	switch op {
 	case "move":
 		if dstIsTrash {
@@ -271,7 +284,7 @@ func runFile(session *structs.Chats, args map[string]*any, cross []*any) (bool, 
 			return fail(cross, "src and dst are the same path")
 		}
 		if srcInfo.IsDir() {
-			if isSubPath(srcAbs, dstAbs) {
+			if isSubPath(resolveRealPath(srcAbs), resolveRealPath(dstAbs)) {
 				return fail(cross, "destination cannot be inside the source directory")
 			}
 			if _, err := os.Lstat(dstAbs); err == nil {
@@ -314,7 +327,7 @@ func runFile(session *structs.Chats, args map[string]*any, cross []*any) (bool, 
 			return fail(cross, err.Error())
 		}
 		if srcInfo.IsDir() {
-			if isSubPath(srcAbs, dstAbs) {
+			if isSubPath(resolveRealPath(srcAbs), resolveRealPath(dstAbs)) {
 				return fail(cross, "destination cannot be inside the source directory")
 			}
 			total, _ := dirSize(srcAbs)
@@ -516,6 +529,44 @@ func checkRelativePath(p string) (string, error) {
 
 func samePath(a, b string) bool {
 	return filepath.Clean(a) == filepath.Clean(b)
+}
+
+// sameFile 判断两个路径是否指向同一个文件（inode / FILE_ID）。
+// samePath 只比较词法路径：符号链接、硬链接与大小写不敏感文件系统上不同的
+// 字面路径可能指向同一 inode，而 copy 会先 O_TRUNC 目标再读源，从而清空源文件。
+func sameFile(a, b string) bool {
+	ai, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bi, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(ai, bi)
+}
+
+// resolveRealPath 解析符号链接后的真实路径；目标尚不存在时，解析最近的
+// 已存在祖先再拼回剩余部分。目录自嵌套检查必须用它：词法路径
+// "alias/new" 可能经 alias 符号链接落进源目录内部，仅比较字面量会放过
+// 「复制/移动到自身子目录」而递归复制自身（无限嵌套）。
+func resolveRealPath(p string) string {
+	p = filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return resolved
+	}
+	dir, base := filepath.Dir(p), filepath.Base(p)
+	for {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(resolved, base)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return p
+		}
+		base = filepath.Join(filepath.Base(dir), base)
+		dir = parent
+	}
 }
 
 // isSubPath 判断 child 是否位于 parent 目录内部（不含两者相等）。

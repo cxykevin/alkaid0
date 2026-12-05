@@ -198,11 +198,11 @@ var commandMaps = map[string]*cmdObj{
 			sessionID := cwd2SessionID(obj.cwd, obj.id)
 			switch arg {
 			case "on":
-				obj.background = true
+				obj.background.Store(true)
 				broadcastBackgroundUpdate(sessionID, true)
 				return false, nil
 			case "off":
-				obj.background = false
+				obj.background.Store(false)
 				broadcastBackgroundUpdate(sessionID, false)
 				return false, nil
 			default:

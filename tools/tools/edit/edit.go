@@ -391,6 +391,17 @@ func CheckTargetText(mp map[string]*any) (string, string, error) {
 	return target, text, nil
 }
 
+// contentLines 是行号寻址（@ln/@insert）使用的行定义：末尾换行不额外算一行，
+// 避免把 files.Split 产生的尾部空元素当成可编辑的末行。空文件仍保留一个空行，
+// 维持 @ln:1 往空文件写入的既有行为。
+func contentLines(content string) []string {
+	lines := strings.Split(content, "\n")
+	if len(lines) > 1 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
+
 // ProcessString 执行字符串编辑
 // extractLineFromTarget 从 @lnN 或 @insertN 中提取起始行号
 func extractLineFromTarget(target string) (int, bool) {
@@ -459,14 +470,12 @@ func ProcessString(content, target, text string, fileExists bool) (string, error
 		newContent = text + "\n"
 
 	case strings.HasPrefix(target, "@ln:"):
-		lines := strings.Split(content, "\n")
-		newContent, err = handleLineReplace(lines, target, text)
+		newContent, err = handleLineReplace(contentLines(content), target, text)
 		if err != nil {
 			return "", err
 		}
 	case strings.HasPrefix(target, "@insert:"):
-		lines := strings.Split(content, "\n")
-		newContent, err = handleLineInsert(lines, target, text)
+		newContent, err = handleLineInsert(contentLines(content), target, text)
 		if err != nil {
 			return "", err
 		}
@@ -933,8 +942,8 @@ func handleLineReplace(lines []string, target, text string) (string, error) {
 		from := lineNum
 		to := lineNum
 
-		if lineNum > len(lines) {
-			return "", fmt.Errorf("line %d exceeds file length %d", from, len(lines))
+		if lineNum < 1 || lineNum > len(lines) {
+			return "", fmt.Errorf("line %d is out of range (file has %d lines)", from, len(lines))
 		}
 		// 构建新内容
 		var buf bytes.Buffer
@@ -968,6 +977,9 @@ func handleLineReplace(lines []string, target, text string) (string, error) {
 		return "", fmt.Errorf("invalid line number: %s", rangeParts[1])
 	}
 
+	if from < 1 || to < 1 {
+		return "", fmt.Errorf("line range %d-%d is out of range", from, to)
+	}
 	if from > len(lines) {
 		return "", fmt.Errorf("from line %d exceeds file length %d", from, len(lines))
 	}

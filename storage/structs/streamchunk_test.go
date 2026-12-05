@@ -59,6 +59,49 @@ func streamTestJoin(rows []StreamChunk) (string, string) {
 	return delta.String(), thinking.String()
 }
 
+// TestStreamJournalWriteDegradesWhenLogTableMissing 追加日志只是崩溃恢复兜底：
+// 写日志失败（这里删掉 stream_chunks 表模拟写库失败）不能把错误抛给流式主流程，
+// 增量留在内存里，收尾仍能写入完整内容。
+func TestStreamJournalWriteDegradesWhenLogTableMissing(t *testing.T) {
+	db := setupStreamTest(t)
+	branchTestChat(t, db, 2)
+	msg := streamTestMessage(t, db, 2)
+
+	if err := db.Migrator().DropTable(&StreamChunk{}); err != nil {
+		t.Fatalf("drop stream_chunks: %v", err)
+	}
+
+	j := NewStreamJournal(db, msg.ID, 4)
+	defer j.Close()
+
+	// 超过阈值会触发 Flush；表不存在时 Flush 失败，但 Write 必须返回 nil。
+	if err := j.Write("abcdef", ""); err != nil {
+		t.Fatalf("Write must degrade to best-effort, got error: %v", err)
+	}
+	if j.Pending() == 0 {
+		t.Fatal("pending increment should be retained after failed flush")
+	}
+
+	// 恢复日志表后正常收尾：写入完整内容、清理日志（此处没有日志行）。
+	if err := db.AutoMigrate(&StreamChunk{}); err != nil {
+		t.Fatalf("recreate stream_chunks: %v", err)
+	}
+	if err := FinalizeStreamMessage(db, msg.ID, &StreamFinal{Delta: "abcdef", Phase: "end_turn"}); err != nil {
+		t.Fatalf("FinalizeStreamMessage after failed journal write: %v", err)
+	}
+
+	var reloaded Messages
+	if err := db.First(&reloaded, msg.ID).Error; err != nil {
+		t.Fatalf("reload message: %v", err)
+	}
+	if reloaded.Delta != "abcdef" {
+		t.Fatalf("final message delta = %q, want %q", reloaded.Delta, "abcdef")
+	}
+	if rows := streamTestChunks(t, db, msg.ID); len(rows) != 0 {
+		t.Fatalf("stream chunks should be cleared after finalize, got %+v", rows)
+	}
+}
+
 // TestStreamJournalAppendsOnlyIncrementsAndFinalizeWritesContent 覆盖正常流式的
 // 完整生命周期：内存攒够阈值才写日志、只写新增片段、收尾一次写入内容并清日志。
 func TestStreamJournalAppendsOnlyIncrementsAndFinalizeWritesContent(t *testing.T) {

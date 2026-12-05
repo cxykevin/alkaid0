@@ -353,7 +353,7 @@ func (cdb *DB) searchHybrid(ctx context.Context, query string, limit int) ([]Sea
 	if vec.err != nil {
 		bm25Filtered := bm25.results[:0]
 		for _, r := range bm25.results {
-			if bm25RetScore > 0 && r.Score > bm25RetScore {
+			if !bm25Retained(r.Score, bm25RetScore) {
 				continue
 			}
 			bm25Filtered = append(bm25Filtered, r)
@@ -375,7 +375,7 @@ func (cdb *DB) searchHybrid(ctx context.Context, query string, limit int) ([]Sea
 
 	// 收集 BM25 结果
 	for _, r := range bm25.results {
-		if bm25RetScore > 0 && r.Score > bm25RetScore {
+		if !bm25Retained(r.Score, bm25RetScore) {
 			continue
 		}
 		merged[r.ID] = &scored{
@@ -434,20 +434,24 @@ func (cdb *DB) searchHybrid(ctx context.Context, query string, limit int) ([]Sea
 		return nil, nil
 	}
 
-	// 计算 BM25 归一化最大值
-	var maxBM25Score float64
+	// 计算 BM25 归一化基准：FTS5 的 bm25() 返回负分，越负越相关，
+	// 因此取最小值（最相关）作为归一化基准，把原始负分映射为
+	// 「0=最相关、1=最不相关」的代价，再与向量距离一起排序。
+	var minBM25Score float64
+	haveBM25 := false
 	for _, s := range merged {
-		if s.bm25Score > maxBM25Score {
-			maxBM25Score = s.bm25Score
+		if s.hasBM25 && (!haveBM25 || s.bm25Score < minBM25Score) {
+			minBM25Score = s.bm25Score
+			haveBM25 = true
 		}
 	}
 
 	// 计算融合得分
 	for _, s := range merged {
 		normBM25 := 0.0
-		if maxBM25Score > 0 && s.hasBM25 {
-			normBM25 = s.bm25Score / maxBM25Score
-		} else if !s.hasBM25 {
+		if s.hasBM25 {
+			normBM25 = normalizedBM25(s.bm25Score, minBM25Score)
+		} else {
 			normBM25 = 1.0 // 仅向量命中：BM25 给最大惩罚
 		}
 		normVec := 0.0
@@ -535,6 +539,36 @@ func (cdb *DB) bm25ResultsToHybrid(results []BM25Result) ([]SearchResult, error)
 		}
 	}
 	return out, nil
+}
+
+// bm25Retained 判断一条 BM25 命中是否达到保留阈值（保留=相关度足够高）。
+//
+// FTS5 的 bm25() 返回负分（越负越相关），而配置 BM25RetentionScore 是
+// 「最低相关度」的正数（0 表示不限制）：原始分必须不高于 -threshold 才保留。
+// 旧实现直接比较 `score > threshold`，在负分语义下阈值永远命中不到，等于失效。
+func bm25Retained(score, retention float64) bool {
+	if retention <= 0 {
+		return true
+	}
+	return score <= -retention
+}
+
+// normalizedBM25 把 FTS5 原始负分映射为 [0,1] 的代价（越小越相关）。
+//
+// minScore 是本批最负（最相关）的分数：它映射为 0，分数越接近 0 代价越大，
+// 非负/异常值一律按最差处理。仅向量命中项由调用方直接给 1。
+func normalizedBM25(score, minScore float64) float64 {
+	if minScore >= 0 || score >= 0 {
+		return 1.0
+	}
+	norm := 1.0 - score/minScore
+	if norm < 0 {
+		return 0
+	}
+	if norm > 1 {
+		return 1
+	}
+	return norm
 }
 
 // clampWeight 将权重限制在 [0,1] 范围，无效值（0）使用默认值

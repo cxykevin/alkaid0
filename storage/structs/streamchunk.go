@@ -124,7 +124,12 @@ func (j *StreamJournal) Write(delta, thinking string) error {
 	if j.Pending() < j.threshold {
 		return nil
 	}
-	return j.Flush()
+	// 追加日志只是崩溃恢复的兜底：写库失败不能打断整轮流式响应。
+	// 增量仍留在 pending 里，收尾时 FinalizeStreamMessage 会写完整内容。
+	if err := j.Flush(); err != nil {
+		logger.Warn("stream journal flush failed (best-effort, turn continues): %v", err)
+	}
+	return nil
 }
 
 // Flush 把内存里的增量写入日志表；没有增量时什么也不做。

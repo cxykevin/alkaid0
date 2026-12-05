@@ -38,5 +38,5 @@ func pushBackgroundToConn(sessionID string, call func(string, any, *string) erro
 	if !ok {
 		return
 	}
-	_ = callSessionUpdate(sessionID, call, SessionUpdate{SessionID: sessionID, Update: backgroundUpdateContent(obj.background)})
+	_ = callSessionUpdate(sessionID, call, SessionUpdate{SessionID: sessionID, Update: backgroundUpdateContent(obj.background.Load())})
 }

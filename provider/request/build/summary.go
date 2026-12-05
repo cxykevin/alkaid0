@@ -12,8 +12,8 @@ import (
 
 const summaryKeepNumber = 6
 
-// summaryWindowMessages 总结上下文纳入的消息条数上限（含工具轮：工具结果行占用窗口，
-// 只是不产生正文，见下方 skipMsg）。
+// summaryWindowMessages 总结上下文纳入的消息条数上限（不含工具结果行：
+// 工具行既不能当压缩边界，也不占窗口计数，见下方循环）。
 // 摘要按需截断即可、不参与前缀稳定性，因此与 maxReplayPage 的"只增不减"无关。
 // 该值同时决定压缩边界能回溯多远：窗口扫不到的更旧消息既不被总结、也不再回放。
 const summaryWindowMessages = 250
@@ -107,8 +107,16 @@ func SummaryWithKeepNumberFor(chatID uint32, agentID string, root string, db *go
 		if len(obj) == 0 {
 			break
 		}
-		for idx, v := range obj {
-			// 窗口已满：不再向更旧的方向扫描（工具轮也计入窗口，只是在下方被跳过正文）。
+		pageIdx := 0
+		for _, v := range obj {
+			// 工具结果行不能作为压缩边界：Summary 落到工具行后，请求体回放会把它
+			// 当成摘要消息、丢掉对应的 role:"tool" 结果，API 直接以
+			// "assistant with tool_calls must be followed by tool messages" 拒绝。
+			// 工具行也完全不占窗口计数（既不参与 scanned，也不参与 keepNum 计数）。
+			if v.Type == structs.MessagesRoleTool {
+				continue
+			}
+			// 窗口已满：不再向更旧的方向扫描。
 			if scanned >= summaryWindowMessages {
 				windowReached = true
 				break
@@ -117,7 +125,8 @@ func SummaryWithKeepNumberFor(chatID uint32, agentID string, root string, db *go
 			// 最近 keepNum 条保持完整（不设置 lastMsgID、不触发 exitFlag），
 			// 但仍作为上下文输入给总结模型——否则模型看不到最近的进展，
 			// 在 summary 提示词强制 100-300 词的约束下会对缺失内容产生幻觉（瞎编）。
-			isRecent := totalMsgCount > int64(keepNum) && offsetPage == 0 && idx < keepNum
+			isRecent := totalMsgCount > int64(keepNum) && offsetPage == 0 && pageIdx < keepNum
+			pageIdx++
 			if !isRecent && lastMsgID == 0 {
 				lastMsgID = v.ID
 			}

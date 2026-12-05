@@ -6,6 +6,7 @@ import (
 
 	"github.com/cxykevin/alkaid0/config"
 	configStructs "github.com/cxykevin/alkaid0/config/structs"
+	storageStructs "github.com/cxykevin/alkaid0/storage/structs"
 )
 
 // configSwapForTest 临时替换全局脱敏配置，返回恢复函数。
@@ -130,5 +131,62 @@ func TestClientMaskerNilAndDisabled(t *testing.T) {
 	defer restore()
 	if NewClientMasker(newTestDB(t)) != nil {
 		t.Fatal("disabled mask should return nil client masker")
+	}
+}
+
+// TestClientMaskerUsesConstructionConfig 客户端展示脱敏器必须使用构造时配置
+// （项目 override）重建引擎，而不是进程全局配置。回归：全局关闭、项目开启时，
+// 映射代次变化后 engineLocked 用 NewEngine（全局配置）重建会返回 nil 并泄露原文。
+func TestClientMaskerUsesConstructionConfig(t *testing.T) {
+	restore := configSwapForTest(t, false) // 全局关闭
+	defer restore()
+
+	db := newTestDB(t)
+	cm := NewClientMaskerFor(db, &configStructs.Config{DataMask: configStructs.DataMaskConfig{
+		Enable:             true,
+		MaskAPIKey:         true,
+		MaskClientMessages: true,
+	}})
+	if cm == nil {
+		t.Fatal("client masker should follow construction config even when global is disabled")
+	}
+
+	orig := "sk-or-v1-abc123def456ghi789"
+	mappingVersion.Add(1) // 模拟请求侧新增映射 / 热重载换代
+	got := cm.Text("key " + orig)
+	if strings.Contains(got, orig) {
+		t.Fatalf("client masker recreated with global config and leaked original: %q", got)
+	}
+}
+
+// TestClientMaskerRebuildFailureAdvancesVersion 重建失败也必须推进 version：
+// 否则每次 Text 都会重复尝试 NewEngineFor，持久失败时形成无谓开销。
+func TestClientMaskerRebuildFailureAdvancesVersion(t *testing.T) {
+	restore := configSwapForTest(t, false)
+	defer restore()
+
+	db := newTestDB(t)
+	cm := NewClientMaskerFor(db, &configStructs.Config{DataMask: configStructs.DataMaskConfig{
+		Enable:             true,
+		MaskAPIKey:         true,
+		MaskClientMessages: true,
+	}})
+	if cm == nil || cm.eng == nil {
+		t.Fatal("client masker should be initialized")
+	}
+	if err := db.Migrator().DropTable(&storageStructs.KeyMapping{}); err != nil {
+		t.Fatalf("drop key_mappings: %v", err)
+	}
+	mappingVersion.Add(1)
+	wantVersion := mappingVersion.Load()
+
+	if got := cm.Text("sk-or-v1-abc123def456ghi789"); got != "sk-or-v1-abc123def456ghi789" {
+		t.Fatalf("masking should degrade to original when mapping table is gone, got %q", got)
+	}
+	if cm.eng != nil {
+		t.Fatal("engine should be nil after failed rebuild")
+	}
+	if cm.version != wantVersion {
+		t.Fatalf("version = %d, want %d (failure must advance version)", cm.version, wantVersion)
 	}
 }

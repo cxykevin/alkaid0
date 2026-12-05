@@ -58,3 +58,39 @@ func TestTraceRejectsFIFOWithoutBlocking(t *testing.T) {
 		t.Fatal("read 在 FIFO 上阻塞：读取前必须校验常规文件")
 	}
 }
+
+// TestTraceRejectsImageFIFOWithoutBlocking 回归：图片路径同样必须先校验常规文件。
+// 图片分支此前直接 os.ReadFile，FIFO 会永久阻塞（工具调用挂死）。
+func TestTraceRejectsImageFIFOWithoutBlocking(t *testing.T) {
+	db := setupTestDB(t)
+	defer u.Unwrap(db.DB()).Close()
+
+	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, "pipe.png"), 0600); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+
+	session := &structs.Chats{
+		ID:                   2,
+		DB:                   db,
+		Root:                 dir,
+		TemporyDataOfSession: make(map[string]any),
+		NowAgent:             "test_agent",
+	}
+
+	path := any("pipe.png")
+	done := make(chan map[string]*any, 1)
+	go func() {
+		_, _, ret, _ := Trace(session, map[string]*any{"path": &path}, []*any{})
+		done <- ret
+	}()
+
+	select {
+	case ret := <-done:
+		if success, ok := (*ret["success"]).(bool); !ok || success {
+			t.Fatalf("FIFO 图片必须读取失败, result=%#v", ret)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("图片 read 在 FIFO 上阻塞：读取前必须校验常规文件")
+	}
+}

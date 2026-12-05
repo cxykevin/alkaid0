@@ -1,6 +1,7 @@
 package ios
 
 import (
+	"errors"
 	"io"
 	"os"
 )
@@ -35,6 +36,9 @@ func CopyWithProgress(origin, dist string, onProgress func(copied, total int64))
 	info, err := os.Stat(origin)
 	if err != nil {
 		return err
+	}
+	if distInfo, err := os.Stat(dist); err == nil && os.SameFile(info, distInfo) {
+		return errors.New("source and destination refer to the same file")
 	}
 	s, err := os.Open(origin)
 	if err != nil {

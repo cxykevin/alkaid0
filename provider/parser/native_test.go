@@ -211,19 +211,44 @@ func TestNativeAccumulatorTruncatedArgumentsDropsOnlyThatCall(t *testing.T) {
 	}
 }
 
-// TestNativeAccumulatorEmptyArguments 空 arguments 不产生工具调用。
-func TestNativeAccumulatorEmptyArguments(t *testing.T) {
+// TestNativeAccumulatorZeroArgumentsDispatchesEmptyParams 零参数调用（网关只下发
+// id/name，没有 arguments）：流结束时必须按空参数对象 `{}` 派发，不能静默丢弃。
+func TestNativeAccumulatorZeroArgumentsDispatchesEmptyParams(t *testing.T) {
 	var recs []callRecord
 	acc := parser.NewNativeToolCallAccumulator(nil, []*parser.ToolsDefine{recordTool(&recs)})
 
 	if err := acc.AddDelta(0, "call_1", "calculator", ""); err != nil {
 		t.Fatal(err)
 	}
+	// 同一流里另一个正常参数的调用也要保留。
+	if err := acc.AddDelta(1, "call_2", "calculator", `{"expression":"1+1"}`); err != nil {
+		t.Fatal(err)
+	}
 	if err := acc.DoneToken(); err != nil {
 		t.Fatal(err)
 	}
-	if acc.HasTools() {
-		t.Fatal("empty arguments should not solve a tool")
+	if !acc.HasTools() {
+		t.Fatal("zero-argument call should be solved with empty params")
+	}
+	tools := acc.GetTools()
+	if len(tools) != 2 {
+		t.Fatalf("expected 2 tools, got %+v", tools)
+	}
+	if tools[0].ID != "call_1" || tools[0].Name != "calculator" {
+		t.Fatalf("unexpected zero-argument tool: %+v", tools[0])
+	}
+	if tools[0].Parameters == nil || len(tools[0].Parameters) != 0 {
+		t.Fatalf("zero-argument tool params = %#v, want empty non-nil map", tools[0].Parameters)
+	}
+	seen := map[string]bool{}
+	for _, r := range recs {
+		seen[r.id] = r.finished
+	}
+	if len(recs) != 2 || !seen["call_1"] || !seen["call_2"] {
+		t.Fatalf("Func callbacks = %+v, want call_1 and call_2 finished", recs)
+	}
+	if tools[1].ID != "call_2" {
+		t.Fatalf("second tool lost: %+v", tools)
 	}
 }
 

@@ -360,6 +360,23 @@ func TestCopyOrMoveIntoItselfRejected(t *testing.T) {
 	wantErr(t, run(t, s, map[string]any{"type": "move", "src": "src", "dst": "src/sub"}), "inside the source")
 }
 
+// TestCopyOrMoveThroughSymlinkIntoSourceRejected 目录自嵌套检查必须解析真实路径：
+// dst 的字面路径不在 src 下，但其符号链接父目录指向 src 内部时仍然会递归复制自身。
+func TestCopyOrMoveThroughSymlinkIntoSourceRejected(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks usually requires developer mode / privileges on Windows")
+	}
+	s, dir := newSession(t)
+	writeFile(t, filepath.Join(dir, "src", "sub", "a.txt"), "A")
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(filepath.Join("src", "sub"), alias); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+
+	wantErr(t, run(t, s, map[string]any{"type": "copy", "src": "src", "dst": "alias/new"}), "inside the source")
+	wantErr(t, run(t, s, map[string]any{"type": "move", "src": "src", "dst": "alias/new"}), "inside the source")
+}
+
 func TestMountCreatesLinkAndRegistersTarget(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("creating symlinks usually requires developer mode / privileges on Windows")
@@ -490,4 +507,75 @@ func TestMoveToTrashDoesNotUnbindPlainFile(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(dir, "data.alkmount")); err != nil {
 		t.Fatalf("mount link must survive: %v", err)
 	}
+}
+
+// TestCopySameFileRejected 覆盖「src/dst 指向同一 inode 但字面路径不同」：
+// 符号链接、硬链接（以及大小写不敏感文件系统上的大小写变体）都必须拒绝。
+// 旧实现只用 filepath.Clean 比较字符串，CopyWithProgress 会对 dst 先 O_TRUNC，
+// 把源文件清空后仍返回 success。
+func TestCopySameFileRejected(t *testing.T) {
+	session, dir := newSession(t)
+	const content = "package main\n"
+	main := filepath.Join(dir, "main.go")
+	if err := os.WriteFile(main, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	assertUnchanged := func(t *testing.T) {
+		t.Helper()
+		got, err := os.ReadFile(main)
+		if err != nil {
+			t.Fatalf("read source: %v", err)
+		}
+		if string(got) != content {
+			t.Fatalf("source file was modified: %q", got)
+		}
+	}
+
+	t.Run("symlink", func(t *testing.T) {
+		alias := filepath.Join(dir, "alias.go")
+		if err := os.Symlink("main.go", alias); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		res := run(t, session, map[string]any{"type": "copy", "src": "main.go", "dst": "alias.go"})
+		wantErr(t, res, "refer to the same file")
+		assertUnchanged(t)
+	})
+
+	t.Run("hardlink", func(t *testing.T) {
+		hard := filepath.Join(dir, "hard.go")
+		if err := os.Link(main, hard); err != nil {
+			t.Skipf("hardlink unsupported: %v", err)
+		}
+		res := run(t, session, map[string]any{"type": "copy", "src": "main.go", "dst": "hard.go"})
+		wantErr(t, res, "refer to the same file")
+		assertUnchanged(t)
+	})
+
+	t.Run("case-insensitive", func(t *testing.T) {
+		if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+			t.Skip("case-insensitive filesystem required")
+		}
+		res := run(t, session, map[string]any{"type": "copy", "src": "main.go", "dst": "MAIN.GO"})
+		wantErr(t, res, "refer to the same file")
+		assertUnchanged(t)
+	})
+}
+
+// TestMoveLinkSameFileRejected 同一 inode 的 move/link 同样必须拒绝，
+// 否则 move 会搬走源本身、link 会产生自引用。
+func TestMoveLinkSameFileRejected(t *testing.T) {
+	session, dir := newSession(t)
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(dir, "alias.go")
+	if err := os.Symlink("main.go", alias); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	// move 走同 inode 防护（rename 覆盖链接会误伤源）；link 已有更明确的
+	// "destination already exists"，同时避免生成自引用。
+	res := run(t, session, map[string]any{"type": "move", "src": "main.go", "dst": "alias.go"})
+	wantErr(t, res, "refer to the same file")
+	res = run(t, session, map[string]any{"type": "link", "src": "main.go", "dst": "alias.go"})
+	wantErr(t, res, "already exists")
 }

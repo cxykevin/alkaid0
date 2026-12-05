@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cxykevin/alkaid0/internal/imagestore"
 	"github.com/cxykevin/alkaid0/storage/structs"
 )
 
@@ -202,5 +203,35 @@ func TestImageTracePrunedOutsideReplayWindow(t *testing.T) {
 	blocks = render(structs.TraceWindow{Empty: true})
 	if _, ok := blocks[refPath]; ok {
 		t.Fatal("image must not be rendered when the replay window is empty")
+	}
+}
+
+// TestImageReadRejectsOversizedFile 回归：图片读取必须先按 imagestore.MaxImageBytes
+// 校验大小，不能把超大文件整份读进内存后才由 imagestore 报错。
+func TestImageReadRejectsOversizedFile(t *testing.T) {
+	session, dir := newImageTestSession(t)
+	p := filepath.Join(dir, "huge.png")
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatalf("create oversized image: %v", err)
+	}
+	if err := f.Truncate(imagestore.MaxImageBytes + 1); err != nil {
+		_ = f.Close()
+		t.Fatalf("truncate oversized image: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close oversized image: %v", err)
+	}
+
+	path := any("huge.png")
+	_, _, res, err := Trace(session, map[string]*any{"path": &path}, nil)
+	if err != nil {
+		t.Fatalf("Trace returned error: %v", err)
+	}
+	if success, _ := (*res["success"]).(bool); success {
+		t.Fatal("oversized image should be rejected")
+	}
+	if errMsg, _ := (*res["error"]).(string); !strings.Contains(errMsg, "too large") {
+		t.Fatalf("error = %q, want it to mention too large", errMsg)
 	}
 }

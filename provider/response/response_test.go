@@ -2,6 +2,7 @@ package response_test
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/cxykevin/alkaid0/provider/parser"
@@ -10,6 +11,7 @@ import (
 	"github.com/cxykevin/alkaid0/storage"
 	storageStructs "github.com/cxykevin/alkaid0/storage/structs"
 	"github.com/cxykevin/alkaid0/tools/toolobj"
+	"github.com/cxykevin/alkaid0/ui/state"
 	u "github.com/cxykevin/alkaid0/utils"
 	"gorm.io/gorm"
 )
@@ -209,4 +211,67 @@ func TestSolver_TruncatedNativeToolCallKeepsTextTail(t *testing.T) {
 //go:fix inline
 func newAny(v any) *any {
 	return new(v)
+}
+
+// TestAddNativeToolCallDeltaIsolatesPerCallError 验证单个调用的派发失败
+// （如工具 PostHook 返回错误）不能中止整批：已解析的其它调用仍要保存。
+func TestAddNativeToolCallDeltaIsolatesPerCallError(t *testing.T) {
+	db := newTestDB(t)
+	toolobj.ToolsList = make(map[string]*toolobj.Tools)
+	toolobj.Scopes = make(map[string]string)
+	toolobj.Scopes["test_scope"] = "Test Scope"
+
+	// 第一个工具：PostHook 返回错误。
+	toolobj.ToolsList["bad_tool"] = &toolobj.Tools{
+		Name:  "bad_tool",
+		ID:    "bad_tool",
+		Scope: "test_scope",
+		Parameters: map[string]parser.ToolParameters{
+			"expression": {Type: parser.ToolTypeString, Required: true},
+		},
+		Hooks: []toolobj.Hook{{
+			Scope: "test_scope",
+			PostHook: toolobj.PostHookFunction{Func: func(*storageStructs.Chats, map[string]*any, []*any) (bool, []*any, map[string]*any, error) {
+				return false, nil, nil, errors.New("bad tool posthook")
+			}},
+		}},
+	}
+	// 第二个工具：PostHook 正常。
+	toolobj.ToolsList["good_tool"] = &toolobj.Tools{
+		Name:  "good_tool",
+		ID:    "good_tool",
+		Scope: "test_scope",
+		Parameters: map[string]parser.ToolParameters{
+			"expression": {Type: parser.ToolTypeString, Required: true},
+		},
+		Hooks: []toolobj.Hook{{
+			Scope: "test_scope",
+			PostHook: toolobj.PostHookFunction{Func: func(*storageStructs.Chats, map[string]*any, []*any) (bool, []*any, map[string]*any, error) {
+				return false, nil, map[string]*any{"ok": new(any(true))}, nil
+			}},
+		}},
+	}
+
+	session := &storageStructs.Chats{
+		ID:           3005,
+		DB:           db,
+		EnableScopes: map[string]bool{"test_scope": true},
+		State:        state.StateToolCalling,
+	}
+	s := response.NewSolver(db, session)
+
+	chunks := []structs.StreamToolCall{
+		{Index: 0, ID: "call_bad", Function: &structs.StreamToolCallFunc{Name: "bad_tool", Arguments: `{"expression":"1+1"}`}},
+		{Index: 1, ID: "call_good", Function: &structs.StreamToolCallFunc{Name: "good_tool", Arguments: `{"expression":"2+2"}`}},
+	}
+	for _, chunk := range chunks {
+		if err := s.AddNativeToolCallDelta([]structs.StreamToolCall{chunk}); err != nil {
+			t.Fatalf("AddNativeToolCallDelta error: %v", err)
+		}
+	}
+
+	tools := s.GetTools()
+	if len(tools) != 1 || tools[0].ID != "call_good" {
+		t.Fatalf("expected only good call saved, got %+v", tools)
+	}
 }

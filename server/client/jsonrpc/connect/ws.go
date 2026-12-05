@@ -33,8 +33,17 @@ func getNextConnID() uint64 {
 
 var loggerWs = log.New("connect(ws)")
 
-// readLimit 限制 WebSocket 消息的大小
+// readLimit 限制 WebSocket 单条消息的大小
 const readLimit = 16 * 1024 * 1024
+
+// wsUpgrader 使用 gorilla/websocket 默认的 4KiB 读写缓冲。此前把读写缓冲都设成
+// readLimit（16MiB），每个连接常驻 32MiB，数百连接即 GB 级内存；SetReadLimit 才是
+// 单条消息上限，不需预分配缓冲。
+var wsUpgrader = websocket.Upgrader{
+	CheckOrigin: func(*http.Request) bool {
+		return true
+	},
+}
 
 // wsHTTPServer 全局 HTTP 服务器引用，用于优雅关闭
 var wsHTTPServer *http.Server
@@ -261,14 +270,7 @@ func StartWs(handler func(string, func(string) error, uint64) (returnString stri
 			return
 		}
 		// 升级连接到 WebSocket
-		upgder := websocket.Upgrader{
-			ReadBufferSize:  readLimit,
-			WriteBufferSize: readLimit,
-			CheckOrigin: func(r *http.Request) bool {
-				return true
-			},
-		}
-		ws, err := upgder.Upgrade(w, r, nil)
+		ws, err := wsUpgrader.Upgrade(w, r, nil)
 		if err != nil {
 			loggerWs.Error("websocket upgrade failed: %v", err)
 			return

@@ -1511,7 +1511,7 @@ func TestBackgroundDefaultFalse(t *testing.T) {
 		// id:   88880,
 		// loop: loop.New(nil),
 	}
-	if obj.background {
+	if obj.background.Load() {
 		t.Error("new sessionObj should have background=false by default")
 	}
 }
@@ -1568,7 +1568,7 @@ func TestGetBackgroundSession(t *testing.T) {
 	}
 
 	// 设置 background=true 后查询
-	obj.background = true
+	obj.background.Store(true)
 	resp, err = SessionGetBackground(SessionGetBackgroundRequest{
 		SessionID: sessionID,
 	}, nil, 1)
@@ -1603,8 +1603,8 @@ func TestScheduleReleaseBackgroundActive(t *testing.T) {
 		session: &structs.Chats{
 			State: state.StateRequesting, // 活跃处理中
 		},
-		background: true,
 	}
+	obj.background.Store(true)
 	sessionID := cwd2SessionID(obj.cwd, obj.id)
 	sessions[sessionID] = obj
 	agentCallList[sessionID] = make(map[string]func())
@@ -1651,8 +1651,8 @@ func TestScheduleReleaseBackgroundIdle(t *testing.T) {
 		session: &structs.Chats{
 			State: state.StateIdle, // 空闲
 		},
-		background: true,
 	}
+	obj.background.Store(true)
 	sessionID := cwd2SessionID(obj.cwd, obj.id)
 	sessions[sessionID] = obj
 	agentCallList[sessionID] = make(map[string]func())
@@ -1689,8 +1689,8 @@ func TestScheduleReleaseBackgroundWaitApprove(t *testing.T) {
 		session: &structs.Chats{
 			State: state.StateWaitApprove, // 等待审批
 		},
-		background: true,
 	}
+	obj.background.Store(true)
 	sessionID := cwd2SessionID(obj.cwd, obj.id)
 	sessions[sessionID] = obj
 	agentCallList[sessionID] = make(map[string]func())
@@ -1727,7 +1727,6 @@ func TestScheduleReleaseBackgroundOff(t *testing.T) {
 		session: &structs.Chats{
 			State: state.StateRequesting, // 即使活跃
 		},
-		background: false, // background=off
 	}
 	sessionID := cwd2SessionID(obj.cwd, obj.id)
 	sessions[sessionID] = obj

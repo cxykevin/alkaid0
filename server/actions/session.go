@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cxykevin/alkaid0/config"
@@ -169,7 +170,7 @@ type sessionObj struct {
 	// background 后台运行模式
 	// 为 true 时，断连后若 loop 正在活跃处理则保持运行，空闲时才释放
 	// 通过 /background on 启用，重启 loop 后自动重置为 false
-	background bool
+	background atomic.Bool
 	// cronHold cron 触发回合的保活标记（见 server/actions/cronjob.go）。
 	// cron 投递提示词时置位，回合结束（loop 回调 idle）时清除；期间延迟释放
 	// 不会回收会话，因此无人连接的 cron 回合（包括停在等待审批上）不会被中途打断。
@@ -1653,7 +1654,7 @@ func SessionGetBackground(req SessionGetBackgroundRequest, call func(string, any
 	if !ok {
 		return SessionGetBackgroundResponse{}, fmt.Errorf("session not found")
 	}
-	return SessionGetBackgroundResponse{Background: obj.background}, nil
+	return SessionGetBackgroundResponse{Background: obj.background.Load()}, nil
 }
 
 // broadcastActiveTerminals sends a complete active-terminal snapshot to every client.
@@ -1802,7 +1803,7 @@ func SessionTerminalList(req SessionTerminalListRequest, call func(string, any, 
 	if err != nil {
 		return SessionTerminalListResponse{}, err
 	}
-	jobs := runTool.Default.ListActive(id)
+	jobs := runTool.Default.ListActive(workspace, id)
 	items := make([]SessionTerminalInfo, 0, len(jobs))
 	for _, job := range jobs {
 		items = append(items, terminalInfo(job, req.SessionID))
@@ -2027,11 +2028,11 @@ func SessionTerminalHistory(req SessionTerminalHistoryRequest, call func(string,
 	} else {
 		// 内存中的终端优先（元数据齐全），再补齐只剩持久化副本的终端。
 		seen := make(map[string]struct{})
-		for _, job := range runTool.Default.ListEnded(chatID) {
+		for _, job := range runTool.Default.ListEnded(cwd, chatID) {
 			terminals = append(terminals, terminalInfo(job, req.SessionID))
 			seen[job.ID] = struct{}{}
 		}
-		for _, job := range runTool.Default.ListActive(chatID) {
+		for _, job := range runTool.Default.ListActive(cwd, chatID) {
 			// 运行中的终端不属于已结束历史，其持久化副本也要排除。
 			seen[job.ID] = struct{}{}
 		}
@@ -2168,7 +2169,7 @@ func scheduleSessionRelease(sessionID string) {
 		//   - background：活跃处理中保持运行（/background on 的既有语义）；
 		//   - cronHold：无人连接的 cron 回合可能在等人工审批，必须活到回合结束
 		//     （标记由 loop 回调在回合结束时清除，见 loadSession 的 idle 分支）。
-		if (obj2.background || obj2.cronHold) && obj2.session != nil {
+		if (obj2.background.Load() || obj2.cronHold) && obj2.session != nil {
 			stateNow := obj2.session.GetState()
 			hold := stateNow == state.StateRequesting ||
 				stateNow == state.StateReciving ||
@@ -2176,7 +2177,7 @@ func scheduleSessionRelease(sessionID string) {
 				(obj2.cronHold && stateNow == state.StateWaitApprove)
 			if hold {
 				logger.Debug("session %s hold release (background=%t cron=%t state=%d), reschedule",
-					sessionID, obj2.background, obj2.cronHold, stateNow)
+					sessionID, obj2.background.Load(), obj2.cronHold, stateNow)
 				obj2.releaseTimer = time.AfterFunc(
 					time.Duration(timeout)*time.Second, releaseFunc)
 				sessLock.Unlock()

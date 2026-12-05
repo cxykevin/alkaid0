@@ -173,3 +173,59 @@ func TestLoopGoalFatalErrorStopsRetry(t *testing.T) {
 		t.Fatalf("goal must survive fatal error, got %q", chat.Goal)
 	}
 }
+
+// TestLoopThinkingOnlyPartialStreamNoRetry thinking-only 分片已经到达后断流，
+// 说明响应已经开始；此时不能重试（重试会把已展示的思考内容重复一遍）。
+// 回归：responseStarted 只在正文 delta 时置位，thinking-only 断流会错误重试。
+func TestLoopThinkingOnlyPartialStreamNoRetry(t *testing.T) {
+	setupConfigForTest()
+	ensureLoopTestTools(t)
+
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"id\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"thinking...\"}}]}\n\n"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		// 不发送 [DONE] 直接断流：SimpleOpenAIRequest 返回 unexpected EOF。
+	}))
+	t.Cleanup(srv.Close)
+
+	config.GlobalConfig.Model.Models[1] = cfgStruct.ModelConfig{
+		ModelName:   "test-chat",
+		ModelID:     "test-chat",
+		ProviderURL: srv.URL,
+		ProviderKey: "test-key",
+	}
+
+	db := setupTestDB(t)
+	t.Cleanup(func() { _ = u.Unwrap(db.DB()).Close() })
+	if err := db.AutoMigrate(&storageStructs.SubAgents{}, &storageStructs.Traces{}); err != nil {
+		t.Fatalf("migrate loop test tables: %v", err)
+	}
+	chat := createTestChat(db, t)
+	chat.Root = t.TempDir()
+
+	events := make(chan AIResponse, 64)
+	loopObj := New(chat)
+	loopObj.SetCallback(func(resp AIResponse) {
+		select {
+		case events <- resp:
+		case <-loopObj.Done():
+		}
+	})
+	go loopObj.Start(context.Background())
+	t.Cleanup(loopObj.Cancel)
+	time.Sleep(100 * time.Millisecond)
+
+	if err := loopObj.Chat("do the work", nil); err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	waitLoopStopError(t, events, 20*time.Second)
+
+	if n := requests.Load(); n != 1 {
+		t.Fatalf("requests = %d, want 1 (thinking-only stream already started, no retry)", n)
+	}
+}
