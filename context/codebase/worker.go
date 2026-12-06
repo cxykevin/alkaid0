@@ -287,21 +287,36 @@ func (cdb *DB) storeContentOnly(task *EmbedTask, cause error) error {
 }
 
 // embedAndStoreHistory 处理历史索引任务：嵌入成功后写 codebase_history_vec
-// 并回填 codebase_history.embed_hash。
+// 并把 embedded 置 1。embed_hash 始终等于 historyTurnHash（入队前已落库），
+// 不在 worker 侧改写——否则 IndexHistoryTurn 会因 hash 不一致误判内容变化、
+// 重复入队重嵌入（Windows CI 的 -race 曾抓到该缺陷）。
 func (cdb *DB) embedAndStoreHistory(ctx context.Context, task *EmbedTask) error {
-	hash := embedHash(task.EmbedText)
-
 	existing, embedded, err := cdb.historyEmbedState(task.HistoryID)
 	if err != nil {
 		return fmt.Errorf("check history hash: %w", err)
 	}
-	if existing == hash && embedded == 1 {
+	// 行已删除（rewind / clean）或内容已被重新生成（新任务会写自己的向量）：
+	// 过期任务静默丢弃，不算失败。
+	if existing == "" && embedded == 0 && task.HistoryID != 0 {
+		var exists bool
+		if err := cdb.historyRowExists(task.HistoryID, &exists); err != nil {
+			return fmt.Errorf("check history row: %w", err)
+		}
+		if !exists {
+			return nil
+		}
+	}
+	if existing != task.ExpectedHash {
+		// 行还在但 hash 已被更新：内容被重新生成，交给新任务处理。
+		return nil
+	}
+	if embedded == 1 {
 		return nil
 	}
 
-	// 无 embedding 模型：只回填 hash，保证同一轮不会被反复重试。
+	// 无 embedding 模型：只标记完成，保证同一轮不会被反复重试。
 	if cdb.modelID == "" {
-		return cdb.saveHistoryHash(task.HistoryID, hash)
+		return cdb.saveHistoryEmbedded(task.HistoryID)
 	}
 
 	req := structs.EmbeddingRequest{
@@ -333,8 +348,8 @@ func (cdb *DB) embedAndStoreHistory(ctx context.Context, task *EmbedTask) error 
 	defer tx.Rollback()
 
 	res, err := tx.Exec(
-		"UPDATE codebase_history SET embed_hash=?, embedded=1, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-		hash, task.HistoryID,
+		"UPDATE codebase_history SET embedded=1, updated_at=CURRENT_TIMESTAMP WHERE id=? AND embed_hash=?",
+		task.HistoryID, task.ExpectedHash,
 	)
 	if err != nil {
 		return fmt.Errorf("update history hash: %w", err)

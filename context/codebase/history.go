@@ -102,27 +102,27 @@ func IndexHistoryTurn(directory string, turn HistoryTurn) (bool, error) {
 	}
 
 	hash := historyTurnHash(turn)
-	// 内容 hash 入队前就落库，用于跳过重复索引；向量是否已完成由 embedded 标记，
-	// worker 只有 embedded=1 且 hash 一致时才跳过。
-	pendingHash := hash
+	// 内容 hash 入队前就落库，用于跳过重复索引与 worker 的过期判定；
+	// 向量是否已完成由 embedded 列表达。
 
 	embedded := 0
 	if cdb.modelID == "" {
 		// 无 embedding 模型（BM25-only）：直接标记已完成，不入队。
 		embedded = 1
 	}
-	id, changed, err := cdb.upsertHistory(turn, hash, pendingHash, embedded)
+	id, changed, err := cdb.upsertHistory(turn, hash, embedded)
 	if err != nil || !changed {
 		return changed, err
 	}
 
 	if cdb.modelID != "" {
 		task := EmbedTask{
-			FileType:    EmbedTaskHistory,
-			HistoryID:   id,
-			EmbedText:   turn.Content,
-			FullContent: turn.Content,
-			FilePath:    fmt.Sprintf("history/%d", turn.ChatID),
+			FileType:     EmbedTaskHistory,
+			HistoryID:    id,
+			ExpectedHash: hash,
+			EmbedText:    turn.Content,
+			FullContent:  turn.Content,
+			FilePath:     fmt.Sprintf("history/%d", turn.ChatID),
 		}
 		if err := AddToQueue(directory, task); err != nil {
 			cdb.logger.Warn("enqueue history %d/%d: %v", turn.ChatID, turn.UserMsgID, err)
@@ -153,7 +153,7 @@ func IndexHistoryTurns(directory string, turns []HistoryTurn, progress func(proc
 
 // upsertHistory 在 cdb.mu 下写入 codebase_history。
 // 已存在且 hash 相同返回 changed=false；hash 为空表示上次嵌入失败，需要重试。
-func (cdb *DB) upsertHistory(turn HistoryTurn, hash, pendingHash string, embedded int) (int64, bool, error) {
+func (cdb *DB) upsertHistory(turn HistoryTurn, hash string, embedded int) (int64, bool, error) {
 	cdb.mu.Lock()
 	defer cdb.mu.Unlock()
 
@@ -172,14 +172,14 @@ func (cdb *DB) upsertHistory(turn HistoryTurn, hash, pendingHash string, embedde
 	switch {
 	case err == nil:
 		// hash 相同说明内容未变：无论向量是否仍在队列里，都不重复写入/入队。
-		if existing != "" && existing == hash {
+		if existing == hash {
 			return id, false, nil
 		}
 		if _, err := cdb.db.Exec(`
 			UPDATE codebase_history
 			SET agent_msg_id=?, content=?, embed_text=?, embed_hash=?, embedded=?, created_at=?, updated_at=CURRENT_TIMESTAMP
 			WHERE id=?`,
-			turn.AgentMsgID, turn.Content, turn.Content, pendingHash, embedded, turn.CreatedAt, id,
+			turn.AgentMsgID, turn.Content, turn.Content, hash, embedded, turn.CreatedAt, id,
 		); err != nil {
 			return 0, false, fmt.Errorf("update history: %w", err)
 		}
@@ -189,7 +189,7 @@ func (cdb *DB) upsertHistory(turn HistoryTurn, hash, pendingHash string, embedde
 			INSERT INTO codebase_history (chat_id, user_msg_id, agent_msg_id, content, embed_text, embed_hash, embedded, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			RETURNING id`,
-			turn.ChatID, turn.UserMsgID, turn.AgentMsgID, turn.Content, turn.Content, pendingHash, embedded, turn.CreatedAt,
+			turn.ChatID, turn.UserMsgID, turn.AgentMsgID, turn.Content, turn.Content, hash, embedded, turn.CreatedAt,
 		).Scan(&id)
 		if err != nil {
 			return 0, false, fmt.Errorf("insert history: %w", err)
@@ -217,8 +217,8 @@ func (cdb *DB) historyEmbedState(id int64) (hash string, embedded int, err error
 	return hash, embedded, err
 }
 
-// saveHistoryHash 回填历史行的嵌入 hash（BM25-only 模式使用）。
-func (cdb *DB) saveHistoryHash(id int64, hash string) error {
+// saveHistoryEmbedded 标记历史行向量已完成（BM25-only 模式使用）。
+func (cdb *DB) saveHistoryEmbedded(id int64) error {
 	cdb.mu.Lock()
 	defer cdb.mu.Unlock()
 
@@ -226,10 +226,21 @@ func (cdb *DB) saveHistoryHash(id int64, hash string) error {
 		return err
 	}
 	_, err := cdb.db.Exec(
-		"UPDATE codebase_history SET embed_hash=?, embedded=1, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-		hash, id,
+		"UPDATE codebase_history SET embedded=1, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+		id,
 	)
 	return err
+}
+
+// historyRowExists 判断历史行是否仍存在（rewind / clean 可能已删除）。
+func (cdb *DB) historyRowExists(id int64, exists *bool) error {
+	cdb.mu.RLock()
+	defer cdb.mu.RUnlock()
+
+	if err := cdb.ensureDBOpen(); err != nil {
+		return err
+	}
+	return cdb.db.QueryRow("SELECT EXISTS(SELECT 1 FROM codebase_history WHERE id=?)", id).Scan(exists)
 }
 
 // ---------------------------------------------------------------------------

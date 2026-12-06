@@ -24,6 +24,10 @@ type EmbedTask struct {
 	FileType EmbedTaskKind
 	// HistoryID 历史表的行 ID（FileType=EmbedTaskHistory 时有效）。
 	HistoryID int64
+	// ExpectedHash 历史任务入队时 codebase_history.embed_hash 的值（historyTurnHash）。
+	// worker 用它判断任务是否过期（行 hash 已变 = 内容被重新生成，静默丢弃）
+	// 以及是否已完成；嵌入成功后 embedded 置 1 而 hash 保持不变。
+	ExpectedHash string
 	// EmbedText 用于嵌入计算的文本内容
 	EmbedText string
 	// FullContent 查询时需要返回的完整内容
