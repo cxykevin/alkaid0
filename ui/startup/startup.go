@@ -180,6 +180,26 @@ func Startup() {
 		return out, nil
 	})
 
+	// 会话历史检索：独立 codebase_history 表（BM25 + 向量），不与代码索引混用。
+	search.SetHistorySearchFn(func(ctx context.Context, directory, query string, limit int, scopeChatID, excludeChatID uint32) ([]search.HistorySearchResult, error) {
+		results, err := codebase.SearchHistory(ctx, directory, query, limit, scopeChatID, excludeChatID)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]search.HistorySearchResult, len(results))
+		for i, r := range results {
+			out[i] = search.HistorySearchResult{
+				ChatID:     r.ChatID,
+				UserMsgID:  r.UserMsgID,
+				AgentMsgID: r.AgentMsgID,
+				Content:    r.Content,
+				Score:      r.Score,
+				CreatedAt:  r.CreatedAt,
+			}
+		}
+		return out, nil
+	})
+
 	// 在线搜索结果总结注入
 	search.SetSummarizeFn(func(ctx context.Context, rawResult, query string, modelID int32, root string) (string, error) {
 		modelConfig, err := build.GetModelConfigFor(config.For(root), modelID)

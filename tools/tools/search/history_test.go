@@ -1,6 +1,7 @@
 package search
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -21,108 +22,95 @@ func setupHistoryDB(t *testing.T) *gorm.DB {
 	return db
 }
 
-func seedChat(t *testing.T, db *gorm.DB, id uint32, title, aiTitle string, messages ...string) {
+func seedChat(t *testing.T, db *gorm.DB, id uint32, title, aiTitle string) {
 	t.Helper()
 	if err := db.Create(&structs.Chats{ID: id, Title: title, AITitle: aiTitle}).Error; err != nil {
 		t.Fatalf("create chat %d: %v", id, err)
 	}
-	for i, m := range messages {
-		role := structs.MessagesRoleUser
-		if i%2 == 1 {
-			role = structs.MessagesRoleAgent
-		}
-		if err := db.Create(&structs.Messages{ChatID: id, Type: role, Delta: m}).Error; err != nil {
-			t.Fatalf("create message: %v", err)
-		}
-	}
 }
 
-func TestSearchHistoryByTitleContentAndID(t *testing.T) {
+func TestSearchHistoryMeta(t *testing.T) {
 	db := setupHistoryDB(t)
 
-	seedChat(t, db, 100, "cronjob design", "", "let's build a cronjob system", "done")
-	seedChat(t, db, 101, "", "API 讨论", "rate limit handling")
-	seedChat(t, db, 102, "current session", "", "cronjob notes in current session")
+	seedChat(t, db, 100, "cronjob design", "")
+	seedChat(t, db, 101, "", "API 讨论")
+	seedChat(t, db, 102, "current session", "")
 
-	// 标题 + 内容命中
-	m, err := searchHistorySessions(db, "cronjob", 0, 102, 10)
+	// 标题命中（默认排除当前会话）
+	hits, err := searchHistoryMeta(db, "cronjob", 0, 102)
 	if err != nil {
-		t.Fatalf("searchHistorySessions: %v", err)
+		t.Fatalf("searchHistoryMeta: %v", err)
 	}
-	if len(m) != 1 || m[0].ChatID != 100 {
-		t.Fatalf("应只命中会话 100（当前会话 102 必须排除），got %+v", m)
-	}
-	if !m[0].MatchedTitle || len(m[0].Snippets) == 0 {
-		t.Errorf("应同时报告标题与内容命中: %+v", m[0])
-	}
-	if !strings.Contains(m[0].Snippets[0].Text, "cronjob") {
-		t.Errorf("片段应包含命中词: %q", m[0].Snippets[0].Text)
+	if len(hits) != 1 || hits[0].ChatID != 100 || hits[0].MatchedBy != "title" {
+		t.Fatalf("应只命中会话 100 的标题（当前会话 102 必须排除）: %+v", hits)
 	}
 
 	// AI 标题命中
-	m, err = searchHistorySessions(db, "API", 0, 102, 10)
+	hits, err = searchHistoryMeta(db, "API", 0, 102)
 	if err != nil {
-		t.Fatalf("searchHistorySessions: %v", err)
+		t.Fatalf("searchHistoryMeta: %v", err)
 	}
-	if len(m) != 1 || m[0].ChatID != 101 || !m[0].MatchedTitle {
-		t.Fatalf("应命中会话 101 的 AI 标题: %+v", m)
+	if len(hits) != 1 || hits[0].ChatID != 101 || hits[0].MatchedBy != "title" {
+		t.Fatalf("应命中会话 101 的 AI 标题: %+v", hits)
 	}
 
-	// 仅内容命中
-	m, err = searchHistorySessions(db, "rate", 0, 102, 10)
+	// 纯数字 session id
+	hits, err = searchHistoryMeta(db, "101", 0, 102)
 	if err != nil {
-		t.Fatalf("searchHistorySessions: %v", err)
+		t.Fatalf("searchHistoryMeta: %v", err)
 	}
-	if len(m) != 1 || m[0].ChatID != 101 || len(m[0].Snippets) == 0 {
-		t.Fatalf("应命中会话 101 的消息内容: %+v", m)
+	if len(hits) != 1 || hits[0].ChatID != 101 || hits[0].MatchedBy != "session id" {
+		t.Fatalf("数字 query 应命中 session id: %+v", hits)
 	}
 
-	// session id
-	m, err = searchHistorySessions(db, "101", 0, 102, 10)
+	// scope 限定
+	hits, err = searchHistoryMeta(db, "design", 100, 102)
 	if err != nil {
-		t.Fatalf("searchHistorySessions: %v", err)
+		t.Fatalf("searchHistoryMeta: %v", err)
 	}
-	if len(m) != 1 || m[0].ChatID != 101 || !m[0].MatchedID {
-		t.Fatalf("数字 query 应命中 session id: %+v", m)
+	if len(hits) != 1 || hits[0].ChatID != 100 {
+		t.Fatalf("path=@history/100 只能命中会话 100: %+v", hits)
 	}
 }
 
-func TestSearchHistoryScoped(t *testing.T) {
+func TestSearchHistoryMetaLIKEWildcardsAreLiteral(t *testing.T) {
 	db := setupHistoryDB(t)
+	seedChat(t, db, 100, "100% done", "")
+	seedChat(t, db, 101, "plain text", "")
 
-	seedChat(t, db, 100, "one", "", "shared keyword here")
-	seedChat(t, db, 101, "two", "", "shared keyword there")
-	seedChat(t, db, 102, "current", "", "nothing")
-
-	m, err := searchHistorySessions(db, "shared", 100, 102, 10)
+	hits, err := searchHistoryMeta(db, "100%", 0, 102)
 	if err != nil {
-		t.Fatalf("searchHistorySessions: %v", err)
+		t.Fatalf("searchHistoryMeta: %v", err)
 	}
-	if len(m) != 1 || m[0].ChatID != 100 {
-		t.Fatalf("path=@history/100 只能命中会话 100: %+v", m)
-	}
-
-	// 无命中
-	m, err = searchHistorySessions(db, "not-present-anywhere", 0, 102, 10)
-	if err != nil {
-		t.Fatalf("searchHistorySessions: %v", err)
-	}
-	if len(m) != 0 {
-		t.Fatalf("不应有命中: %+v", m)
+	if len(hits) != 1 || hits[0].ChatID != 100 {
+		t.Fatalf("%% 必须按字面匹配: %+v", hits)
 	}
 }
 
-func TestSearchHistoryLIKEWildcardsAreLiteral(t *testing.T) {
-	db := setupHistoryDB(t)
-	seedChat(t, db, 100, "literal", "", "100% done")
-	seedChat(t, db, 101, "other", "", "plain text")
-
-	m, err := searchHistorySessions(db, "100%", 0, 102, 10)
-	if err != nil {
-		t.Fatalf("searchHistorySessions: %v", err)
+func TestHistoryDedupSortAndLimit(t *testing.T) {
+	hits := []historyHit{
+		{ChatID: 1, UserMsgID: 10, CreatedAt: 100, MatchedBy: "content", Text: "older"},
+		{ChatID: 1, UserMsgID: 10, CreatedAt: 100, MatchedBy: "content", Text: "dup"},
+		{ChatID: 2, UserMsgID: 20, CreatedAt: 200, MatchedBy: "content", Text: "newer"},
+		{ChatID: 1, CreatedAt: 50, MatchedBy: "title", Text: "title dup covered"},
+		{ChatID: 3, UserMsgID: 30, CreatedAt: 300, MatchedBy: "content", Text: "newest"},
+		{ChatID: 4, UserMsgID: 40, CreatedAt: 400, MatchedBy: "content", Text: "too many"},
 	}
-	if len(m) != 1 || m[0].ChatID != 100 {
-		t.Fatalf("%% 必须按字面匹配: %+v", m)
+	deduped := dedupHistoryHits(hits)
+	if len(deduped) != 4 {
+		t.Fatalf("去重后应剩 4 条（会话 1 的标题命中被内容命中覆盖）: %+v", deduped)
+	}
+
+	// 模拟 runHistorySearch 的排序与截断：时间倒序，最多 3 条。
+	sortHistoryHits(deduped)
+	if len(deduped) > historyMaxResults {
+		deduped = deduped[:historyMaxResults]
+	}
+	if len(deduped) != 3 {
+		t.Fatalf("应只保留 3 条，got %d", len(deduped))
+	}
+	if deduped[0].UserMsgID != 40 || deduped[1].UserMsgID != 30 || deduped[2].UserMsgID != 20 {
+		t.Fatalf("应按时间倒序（最新在前）: %+v", deduped)
 	}
 }
 
@@ -148,9 +136,29 @@ func TestSearchTypeParameter(t *testing.T) {
 	}
 }
 
-func TestRunHistorySearchOutput(t *testing.T) {
+func TestRunHistorySearchUsesIndexAndCapsThree(t *testing.T) {
 	db := setupHistoryDB(t)
-	seedChat(t, db, 100, "cronjob design", "", "let's build a cronjob system")
+	for id := uint32(100); id <= 104; id++ {
+		seedChat(t, db, id, "", "")
+	}
+
+	prev := historySearchFn
+	historySearchFn = func(ctx context.Context, directory, query string, limit int, scopeChatID, excludeChatID uint32) ([]HistorySearchResult, error) {
+		if limit != historyMaxResults {
+			t.Fatalf("limit 应为 %d，got %d", historyMaxResults, limit)
+		}
+		if excludeChatID != 102 {
+			t.Fatalf("应排除当前会话 102，got %d", excludeChatID)
+		}
+		return []HistorySearchResult{
+			{ChatID: 100, UserMsgID: 1, Content: "[User]\ncronjob one\n\n[Assistant]\ndone", CreatedAt: 100},
+			{ChatID: 100, UserMsgID: 1, Content: "[User]\ncronjob one\n\n[Assistant]\ndone", CreatedAt: 100}, // 重复
+			{ChatID: 101, UserMsgID: 2, Content: "[User]\ncronjob two\n\n[Assistant]\ndone", CreatedAt: 200},
+			{ChatID: 103, UserMsgID: 3, Content: "[User]\ncronjob three\n\n[Assistant]\ndone", CreatedAt: 300},
+			{ChatID: 104, UserMsgID: 4, Content: "[User]\ncronjob four\n\n[Assistant]\ndone", CreatedAt: 400},
+		}, nil
+	}
+	defer func() { historySearchFn = prev }()
 
 	session := &structs.Chats{ID: 102, DB: db}
 	query := any("cronjob")
@@ -165,10 +173,17 @@ func TestRunHistorySearchOutput(t *testing.T) {
 		t.Fatal("runHistorySearch 应成功")
 	}
 	out, _ := (*result["output"]).(string)
-	if !strings.Contains(out, "@history/100") && !strings.Contains(out, "[session 100]") {
-		t.Errorf("输出应包含会话 id 与 read 提示: %q", out)
+	if got := strings.Count(out, "[history "); got != 3 {
+		t.Fatalf("历史结果必须只保留 3 条，got %d:\n%s", got, out)
+	}
+	// 时间倒序：104 → 103 → 101（100 被 104/103/101 挤出）
+	if !strings.Contains(out, "session 104") || !strings.Contains(out, "session 103") || !strings.Contains(out, "session 101") {
+		t.Errorf("应按时间倒序保留最新的 3 条: %s", out)
+	}
+	if strings.Contains(out, "session 100") {
+		t.Errorf("最旧的一条不应出现: %s", out)
 	}
 	if !strings.Contains(out, "Use read with path") {
-		t.Errorf("输出应提示用 read 读取历史会话: %q", out)
+		t.Errorf("输出应提示用 read 读取历史会话: %s", out)
 	}
 }

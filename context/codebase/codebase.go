@@ -635,7 +635,14 @@ func (cdb *DB) ensureSchema() error {
 	}
 
 	// 检查并迁移 FTS5 表（兼容已有数据库文件）
-	return cdb.ensureFTSSchema()
+	if err := cdb.ensureFTSSchema(); err != nil {
+		return err
+	}
+	// 历史索引表（独立于代码表）与旧 chathistory 条目清理。
+	if err := cdb.ensureHistorySchema(); err != nil {
+		return err
+	}
+	return cdb.removeLegacyChatHistory()
 }
 
 // vecDimRe 匹配 vec0 建表语句中的 float[N] 维度声明
@@ -756,19 +763,27 @@ func (cdb *DB) createTables() error {
 		return err
 	}
 
-	return nil
+	// 历史索引与代码索引同库但独立建表。
+	return cdb.ensureHistorySchema()
 }
 
-// dropTables 删除 vec0、FTS5 和 items 表（保留 meta 表用于校验）
+// dropTables 删除 vec0、FTS5、items 与会话历史表（保留 meta 表用于校验）
 func (cdb *DB) dropTables() error {
-	if _, err := cdb.db.Exec("DROP TABLE IF EXISTS codebase_fts"); err != nil {
-		return fmt.Errorf("drop fts table: %w", err)
+	drops := []struct {
+		name string
+		sql  string
+	}{
+		{"codebase_fts", "DROP TABLE IF EXISTS codebase_fts"},
+		{"codebase_vec", "DROP TABLE IF EXISTS codebase_vec"},
+		{"codebase_items", "DROP TABLE IF EXISTS codebase_items"},
+		{"codebase_history_fts", "DROP TABLE IF EXISTS codebase_history_fts"},
+		{"codebase_history_vec", "DROP TABLE IF EXISTS codebase_history_vec"},
+		{"codebase_history", "DROP TABLE IF EXISTS codebase_history"},
 	}
-	if _, err := cdb.db.Exec("DROP TABLE IF EXISTS codebase_vec"); err != nil {
-		return fmt.Errorf("drop vec table: %w", err)
-	}
-	if _, err := cdb.db.Exec("DROP TABLE IF EXISTS codebase_items"); err != nil {
-		return fmt.Errorf("drop items table: %w", err)
+	for _, d := range drops {
+		if _, err := cdb.db.Exec(d.sql); err != nil {
+			return fmt.Errorf("drop %s: %w", d.name, err)
+		}
 	}
 	return nil
 }

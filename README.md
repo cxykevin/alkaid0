@@ -514,7 +514,7 @@ C:\ProgramData\alkaid0\config.json
 - `/feedback <反馈内容>`: 提交反馈到反馈服务端
 - `/goal [文本|clear]`: 查看/设置会话目标（goal）；无参数显示当前值，`clear` 清除。设置后每轮请求都会强制注入上下文顶端，并在主 Agent 结束时由内部 goal-check 校验是否完成；校验通过后 goal 自动清空
 - `/help`: 显示命令帮助（无参数）
-- `/index [clean|status|cancel|lsp-reset]`: 构建代码库索引（提取 LSP 符号 → 提交 embedding 任务）；子命令：`clean` 清库、`status` 显示进度、`cancel` 停止、`lsp-reset` 重置 LSP 失败计数
+- `/index [clean|status|cancel|lsp-reset|history [limit]]`: 构建代码库索引（提取 LSP 符号 → 提交 embedding 任务）；子命令：`clean` 清库、`status` 显示进度、`cancel` 停止、`lsp-reset` 重置 LSP 失败计数、`history [limit]` 后台索引当前工作目录全部会话的历史轮次（每会话可选只取最近 `limit` 轮，已索引的跳过）
 - `/init`: 分析代码库并生成 AGENTS.md 指导文件（无参数）
 - `/mask add <值>|del <值>|clean [--force]`: 管理自定义脱敏值，`add` 出站脱敏并在响应中还原，`del` 停止脱敏；`clean` 立即清理过期的自动映射（默认按 `key_mapping_idle_hours` 判定，`--force` 忽略空闲阈值清掉所有非自定义映射）
 - `/reload`: 从磁盘重载配置（无参数）

@@ -145,6 +145,10 @@ func (cdb *DB) seqStillCurrent(task *EmbedTask) bool {
 
 // embedAndStore 执行嵌入计算并存储结果到数据库
 func (cdb *DB) embedAndStore(ctx context.Context, task *EmbedTask) error {
+	if task.FileType == EmbedTaskHistory {
+		return cdb.embedAndStoreHistory(ctx, task)
+	}
+
 	hash := embedHash(task.EmbedText)
 
 	// 检查是否已有相同 hash 的记录，避免重复嵌入
@@ -278,6 +282,97 @@ func (cdb *DB) storeContentOnly(task *EmbedTask, cause error) error {
 	}
 	if _, err := cdb.db.Exec("DELETE FROM codebase_vec WHERE id=?", itemID); err != nil {
 		cdb.logger.Warn("delete stale vec id=%d: %v", itemID, err)
+	}
+	return cause
+}
+
+// embedAndStoreHistory 处理历史索引任务：嵌入成功后写 codebase_history_vec
+// 并回填 codebase_history.embed_hash。
+func (cdb *DB) embedAndStoreHistory(ctx context.Context, task *EmbedTask) error {
+	hash := embedHash(task.EmbedText)
+
+	existing, embedded, err := cdb.historyEmbedState(task.HistoryID)
+	if err != nil {
+		return fmt.Errorf("check history hash: %w", err)
+	}
+	if existing == hash && embedded == 1 {
+		return nil
+	}
+
+	// 无 embedding 模型：只回填 hash，保证同一轮不会被反复重试。
+	if cdb.modelID == "" {
+		return cdb.saveHistoryHash(task.HistoryID, hash)
+	}
+
+	req := structs.EmbeddingRequest{
+		Input: []string{task.EmbedText},
+		Model: cdb.modelID,
+	}
+	embeddings, err := request.SimpleOpenAIEmbedding(ctx, cdb.providerURL, cdb.providerKey, cdb.modelID, req)
+	if err != nil {
+		return cdb.storeHistoryContentOnly(task, fmt.Errorf("api call: %w", err))
+	}
+	if len(embeddings) == 0 {
+		return cdb.storeHistoryContentOnly(task, fmt.Errorf("api returned empty embeddings"))
+	}
+	if wantDim := cdb.expectedDim(); len(embeddings[0]) != wantDim {
+		return cdb.storeHistoryContentOnly(task, fmt.Errorf(
+			"embedding dimension mismatch: got %d, want %d (model=%s)", len(embeddings[0]), wantDim, cdb.modelID))
+	}
+
+	cdb.mu.Lock()
+	defer cdb.mu.Unlock()
+	if err := cdb.ensureDBOpen(); err != nil {
+		return err
+	}
+
+	tx, err := cdb.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin history tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	res, err := tx.Exec(
+		"UPDATE codebase_history SET embed_hash=?, embedded=1, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+		hash, task.HistoryID,
+	)
+	if err != nil {
+		return fmt.Errorf("update history hash: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		// 行已被删除（rewind / clean）：不要把孤儿向量写进向量表。
+		return nil
+	}
+
+	if _, err := tx.Exec("DELETE FROM codebase_history_vec WHERE id=?", task.HistoryID); err != nil {
+		return fmt.Errorf("delete old history vec id=%d: %w", task.HistoryID, err)
+	}
+	if _, err := tx.Exec(
+		"INSERT INTO codebase_history_vec (id, embedding) VALUES (?, ?)",
+		task.HistoryID, float32SliceToBytes(embeddings[0]),
+	); err != nil {
+		return fmt.Errorf("insert history vec: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit history tx: %w", err)
+	}
+	cdb.logger.Info("stored history id=%d dim=%d", task.HistoryID, len(embeddings[0]))
+	return nil
+}
+
+// storeHistoryContentOnly 历史嵌入失败时的兜底：保留 BM25 内容、清掉旧向量，
+// embed_hash 留空以便下次索引重试。
+func (cdb *DB) storeHistoryContentOnly(task *EmbedTask, cause error) error {
+	cdb.mu.Lock()
+	defer cdb.mu.Unlock()
+	if err := cdb.ensureDBOpen(); err != nil {
+		return fmt.Errorf("%w（清理历史向量失败: %v）", cause, err)
+	}
+	if _, err := cdb.db.Exec("UPDATE codebase_history SET embed_hash='', embedded=0 WHERE id=?", task.HistoryID); err != nil {
+		cdb.logger.Warn("reset history hash id=%d: %v", task.HistoryID, err)
+	}
+	if _, err := cdb.db.Exec("DELETE FROM codebase_history_vec WHERE id=?", task.HistoryID); err != nil {
+		cdb.logger.Warn("delete stale history vec id=%d: %v", task.HistoryID, err)
 	}
 	return cause
 }

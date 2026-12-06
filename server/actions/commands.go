@@ -211,11 +211,40 @@ var commandMaps = map[string]*cmdObj{
 		},
 	},
 	"/index": {
-		Description: "Build codebase index (extract LSP symbols → submit embedding tasks). Subcommands: clean (clear db), status (show progress), cancel (stop running index), lsp-reset (reset LSP fail counters)",
-		Hint:        "(no args) or 'clean' | 'status' | 'cancel' | 'lsp-reset'",
+		Description: "Build codebase index (extract LSP symbols → submit embedding tasks). Subcommands: clean (clear db), status (show progress), cancel (stop running index), lsp-reset (reset LSP fail counters), history [limit] (index all sessions' turns in background)",
+		Hint:        "(no args) or 'clean' | 'status' | 'cancel' | 'lsp-reset' | 'history [limit]'",
 		Function: func(obj *sessionObj, arg string) (bool, error) {
 			sessionID := cwd2SessionID(obj.cwd, obj.id)
-			switch strings.TrimSpace(arg) {
+			fields := strings.Fields(strings.TrimSpace(arg))
+			sub := ""
+			if len(fields) > 0 {
+				sub = fields[0]
+			}
+			switch sub {
+			case "history":
+				limit := 0
+				if len(fields) > 1 {
+					limit, _ = strconv.Atoi(fields[1])
+					if limit < 0 {
+						limit = 0
+					}
+				}
+				broadcastFn := func(status codebase.IndexStatus) {
+					_ = broadcastSessionUpdate(sessionID, SessionUpdate{
+						SessionID: sessionID,
+						Update: SessionUpdateUpdate{
+							SessionUpdate: "alk.cxykevin.top/context/embedding/status",
+							Content:       status,
+						},
+					}, 0)
+				}
+				broadcastFn(codebase.IndexStatus{Status: "scanning"})
+				go func() {
+					indexAllHistory(obj.cwd, limit, broadcastFn)
+					broadcastFn(codebase.IndexStatus{Status: "completed"})
+				}()
+				broadcastCmdText(obj, "History indexing started in background (already indexed turns are skipped).")
+				return false, nil
 			case "clean":
 				lsp.ResetLSPFailures()
 				if err := codebase.CleanDirectory(obj.cwd); err != nil {
@@ -283,7 +312,10 @@ var commandMaps = map[string]*cmdObj{
 					return
 				}
 				broadcastFn(codebase.IndexStatus{Status: "completed"})
-				indexTempfsAndChatHistory(obj.cwd)
+				indexTempfs(obj.cwd)
+				// 全量索引完成后补一次会话历史索引（仍在本后台 goroutine 内，
+				// 与 indexTempfs 的 loadDB/closeDB 串行，避免并发关闭连接）。
+				indexAllHistory(obj.cwd, 0, nil)
 			}()
 			return false, nil
 		},

@@ -355,18 +355,22 @@ func TestContextSearchTagOrdering(t *testing.T) {
 
 	out := reorderSearchResults(results)
 
-	// 前3条应为 normal（normal.go, normal2.go, normal3.go）
+	// chathistory 不再参与综合搜索的排底逻辑：chat.txt 属于 normal。
 	if len(out) != 5 {
 		t.Fatalf("expected 5 results, got %d", len(out))
 	}
-	for i := range 3 {
-		if !strings.HasPrefix(out[i].FilePath, "normal") {
-			t.Errorf("index %d should be normal, got %s", i, out[i].FilePath)
+	normalCount := 0
+	for _, r := range out {
+		if strings.HasPrefix(r.FilePath, "normal") || r.FilePath == "chat.txt" {
+			normalCount++
 		}
 	}
-	// 后2条应为 tagged（temp.txt, chat.txt）
-	if !strings.Contains(out[3].FilePath, "temp") && !strings.Contains(out[3].FilePath, "chat") {
-		t.Errorf("index 3 should be tagged, got %s", out[3].FilePath)
+	if normalCount != 4 {
+		t.Errorf("expected 4 normal results (含 chat.txt)，got %d", normalCount)
+	}
+	// 只有 tempfs 被排到底部。
+	if out[len(out)-1].FilePath != "temp.txt" {
+		t.Errorf("last result should be tempfs, got %s", out[len(out)-1].FilePath)
 	}
 }
 
@@ -393,9 +397,9 @@ func TestContextSearchAllTagged(t *testing.T) {
 	// 全是 tagged → 最多出 3 条
 	results := []ContextSearchResult{
 		{FilePath: "t1.txt", Tags: `["tempfs"]`},
-		{FilePath: "t2.txt", Tags: `["chathistory"]`},
+		{FilePath: "t2.txt", Tags: `["tempfs"]`},
 		{FilePath: "t3.txt", Tags: `["tempfs"]`},
-		{FilePath: "t4.txt", Tags: `["chathistory"]`},
+		{FilePath: "t4.txt", Tags: `["tempfs"]`},
 	}
 
 	out := reorderSearchResults(results)
@@ -431,7 +435,7 @@ func reorderSearchResults(results []ContextSearchResult) []searchResult {
 			Symbol:   r.Symbol,
 			Score:    r.Score,
 		}
-		if strings.Contains(r.Tags, "tempfs") || strings.Contains(r.Tags, "chathistory") {
+		if strings.Contains(r.Tags, "tempfs") {
 			tagged = append(tagged, sr)
 		} else {
 			normal = append(normal, sr)

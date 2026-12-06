@@ -50,7 +50,7 @@ var paras = map[string]parser.ToolParameters{
 		Type:     parser.ToolTypeString,
 		Required: true,
 		Description: "Search mode: `local` (workspace files + code index), `online` (configured web search engines, results summarized by LLM), " +
-			"or `history` (other sessions in the same workspace, matched by title / message content / session id). Must Be Second Parameter",
+			"or `history` (indexed past conversation turns in the same workspace; one turn per entry, BM25 + vector, newest first, max 3). Must Be Second Parameter",
 	},
 	"path": {
 		Type:        parser.ToolTypeString,
@@ -818,8 +818,9 @@ func contextSearch(ctx context.Context, root, query, searchTypeStr string, maxRe
 			Symbol:   r.Symbol,
 			Score:    r.Score,
 		}
-		// tempfs/chathistory 排到底部，限制总数不超过 3 条
-		if strings.Contains(r.Tags, "tempfs") || strings.Contains(r.Tags, "chathistory") {
+		// tempfs 排到底部，限制总数不超过 3 条。
+		// 会话历史不再混入综合搜索（仅 type=history 展示）。
+		if strings.Contains(r.Tags, "tempfs") {
 			tagged = append(tagged, sr)
 		} else {
 			normal = append(normal, sr)

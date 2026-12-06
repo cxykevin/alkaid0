@@ -8,8 +8,22 @@ import (
 	"sync"
 )
 
+// EmbedTaskKind 嵌入任务的目标表。
+type EmbedTaskKind uint8
+
+const (
+	// EmbedTaskCode 代码索引（codebase_items / codebase_vec，默认）。
+	EmbedTaskCode EmbedTaskKind = iota
+	// EmbedTaskHistory 会话历史索引（codebase_history / codebase_history_vec）。
+	EmbedTaskHistory
+)
+
 // EmbedTask 单个文件的嵌入任务
 type EmbedTask struct {
+	// FileType 任务目标表：代码或会话历史。
+	FileType EmbedTaskKind
+	// HistoryID 历史表的行 ID（FileType=EmbedTaskHistory 时有效）。
+	HistoryID int64
 	// EmbedText 用于嵌入计算的文本内容
 	EmbedText string
 	// FullContent 查询时需要返回的完整内容

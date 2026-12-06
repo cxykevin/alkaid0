@@ -1,6 +1,7 @@
 package search
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -35,46 +36,53 @@ func getSearchType(mp map[string]*any) (string, error) {
 }
 
 const (
-	historySnippetRadius    = 80  // 命中位置两侧保留的字节数
-	historySnippetsPerChat  = 3   // 每个会话最多展示的命中片段
-	historySnippetMaxRunes  = 240 // 无命中位置时截取的最大字符数
-	historyMaxMessageScan   = 200 // 内容检索最多扫描的消息条数
-	historyMaxResultsLimit  = 50
-	historyDefaultMaxResult = 10
+	historySnippetRadius   = 80  // 命中位置两侧保留的字节数
+	historySnippetMaxRunes = 240 // 无命中位置时截取的最大字符数
+	// historyMaxResults 历史检索的硬上限（用户要求：历史仅展示 3 条）。
+	historyMaxResults = 3
 )
 
-// historySnippet 一条命中消息的摘要。
-type historySnippet struct {
-	MsgID uint64
-	Role  string
-	Text  string
+// HistorySearchResult 一条历史命中（由 codebase 历史表检索）。
+type HistorySearchResult struct {
+	ChatID     uint32
+	UserMsgID  uint64
+	AgentMsgID uint64
+	Content    string
+	Score      float64
+	CreatedAt  int64
 }
 
-// historyMatch 一个命中的会话。
-type historyMatch struct {
-	ChatID       uint32
-	Title        string
-	UpdatedAt    time.Time
-	MatchedID    bool
-	MatchedTitle bool
-	Snippets     []historySnippet
+// HistorySearchFn 历史检索函数类型。
+type HistorySearchFn func(ctx context.Context, directory, query string, limit int, scopeChatID, excludeChatID uint32) ([]HistorySearchResult, error)
+
+var historySearchFn HistorySearchFn
+
+// SetHistorySearchFn 注入历史检索实现（ui/startup 调用，避免 tools → codebase 依赖）。
+func SetHistorySearchFn(fn HistorySearchFn) {
+	historySearchFn = fn
+}
+
+// historyHit 统一后的历史结果（内容命中与标题/session id 命中）。
+type historyHit struct {
+	ChatID    uint32
+	UserMsgID uint64
+	CreatedAt int64
+	Title     string
+	Text      string
+	MatchedBy string // content | title | session id
 }
 
 // runHistorySearch 执行 history 模式搜索：
-//   - 按标题（Title / AITitle）与 session id 匹配会话；
-//   - 按消息内容（只算用户消息与 AI 回复）匹配，并给出命中片段；
-//   - path=@history/{session_id} 时只在该会话内检索。
+//   - 内容命中走独立的历史向量/BM25 索引（一轮一条）；
+//   - 标题与纯数字 session id 仍直接查会话表；
+//   - path=@history/{session_id} 时只在该会话内检索；默认排除当前会话；
+//   - 去重后按时间倒序，最多 3 条。
 func runHistorySearch(session *structs.Chats, mp map[string]*any, cross []*any, query string) (bool, []*any, map[string]*any, error) {
 	if session == nil || session.DB == nil {
 		return errResult("session database is not available", cross)
 	}
-
-	maxResults, _ := getIntParamDefault(mp, "max_results", historyDefaultMaxResult)
-	if maxResults <= 0 {
-		maxResults = historyDefaultMaxResult
-	}
-	if maxResults > historyMaxResultsLimit {
-		maxResults = historyMaxResultsLimit
+	if strings.TrimSpace(query) == "" {
+		return errResult("empty query", cross)
 	}
 
 	var scopeID uint32
@@ -86,12 +94,50 @@ func runHistorySearch(session *structs.Chats, mp map[string]*any, cross []*any, 
 		scopeID = id
 	}
 
-	matches, err := searchHistorySessions(session.DB, query, scopeID, session.ID, maxResults)
-	if err != nil {
-		return errResult("history search failed: "+err.Error(), cross)
+	ctx := session.GetContext()
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
-	outAny := any(formatHistoryMatches(matches, scopeID))
+	root := session.Root
+	if root == "" {
+		root = "."
+	}
+
+	var hits []historyHit
+	if historySearchFn != nil {
+		results, err := historySearchFn(ctx, root, query, historyMaxResults, scopeID, session.ID)
+		if err != nil {
+			return errResult("history search failed: "+err.Error(), cross)
+		}
+		for _, r := range results {
+			hits = append(hits, historyHit{
+				ChatID:    r.ChatID,
+				UserMsgID: r.UserMsgID,
+				CreatedAt: r.CreatedAt,
+				Text:      r.Content,
+				MatchedBy: "content",
+			})
+		}
+	} else {
+		logger.Debug("history search not available (not initialized)")
+	}
+
+	meta, err := searchHistoryMeta(session.DB, query, scopeID, session.ID)
+	if err != nil {
+		return errResult("history meta search failed: "+err.Error(), cross)
+	}
+	hits = append(hits, meta...)
+
+	hits = dedupHistoryHits(hits)
+	attachHistoryTitles(session.DB, hits)
+
+	sortHistoryHits(hits)
+	if len(hits) > historyMaxResults {
+		hits = hits[:historyMaxResults]
+	}
+
+	outAny := any(formatHistoryHits(hits, query, scopeID))
 	successAny := any(true)
 	return false, cross, map[string]*any{
 		"success": &successAny,
@@ -99,33 +145,75 @@ func runHistorySearch(session *structs.Chats, mp map[string]*any, cross []*any, 
 	}, nil
 }
 
-// searchHistorySessions 在同一个工作目录的数据库中检索会话历史。
-// currentID 是当前会话，普通搜索时排除（"其它会话"）；scopeID 非 0 时只搜该会话。
-func searchHistorySessions(db *gorm.DB, query string, scopeID, currentID uint32, maxResults int) ([]historyMatch, error) {
-	raw := strings.TrimSpace(query)
-	if raw == "" {
-		return nil, errors.New("empty query")
+// sortHistoryHits 按时间倒序（最新在前）；同时间按 user 消息 id 倒序。
+func sortHistoryHits(hits []historyHit) {
+	sort.SliceStable(hits, func(i, j int) bool {
+		if hits[i].CreatedAt != hits[j].CreatedAt {
+			return hits[i].CreatedAt > hits[j].CreatedAt
+		}
+		return hits[i].UserMsgID > hits[j].UserMsgID
+	})
+}
+
+// dedupHistoryHits 去重：内容命中按 (会话, user 消息) 唯一；标题/session id 命中
+// 若已被内容命中覆盖则丢弃。
+func dedupHistoryHits(hits []historyHit) []historyHit {
+	seenContent := make(map[[2]uint64]struct{}, len(hits))
+	seenChat := make(map[uint32]struct{}, len(hits))
+	out := make([]historyHit, 0, len(hits))
+	for _, h := range hits {
+		if h.MatchedBy == "content" {
+			key := [2]uint64{uint64(h.ChatID), h.UserMsgID}
+			if _, ok := seenContent[key]; ok {
+				continue
+			}
+			seenContent[key] = struct{}{}
+			seenChat[h.ChatID] = struct{}{}
+			out = append(out, h)
+			continue
+		}
+		if _, ok := seenChat[h.ChatID]; ok {
+			continue
+		}
+		seenChat[h.ChatID] = struct{}{}
+		out = append(out, h)
 	}
+	return out
+}
+
+// attachHistoryTitles 为命中的会话补标题（一次查询）。
+func attachHistoryTitles(db *gorm.DB, hits []historyHit) {
+	if len(hits) == 0 {
+		return
+	}
+	ids := make([]uint32, 0, len(hits))
+	seen := make(map[uint32]struct{}, len(hits))
+	for _, h := range hits {
+		if _, ok := seen[h.ChatID]; ok {
+			continue
+		}
+		seen[h.ChatID] = struct{}{}
+		ids = append(ids, h.ChatID)
+	}
+	var chats []structs.Chats
+	if err := db.Select("id", "title", "ai_title").Where("id IN ?", ids).Find(&chats).Error; err != nil {
+		return
+	}
+	titles := make(map[uint32]string, len(chats))
+	for i := range chats {
+		titles[chats[i].ID] = historyChatTitle(&chats[i])
+	}
+	for i := range hits {
+		hits[i].Title = titles[hits[i].ChatID]
+	}
+}
+
+// searchHistoryMeta 只匹配标题与纯数字 session id（不扫消息内容）。
+func searchHistoryMeta(db *gorm.DB, query string, scopeID, currentID uint32) ([]historyHit, error) {
+	raw := strings.TrimSpace(query)
 	like := "%" + escapeLikePattern(raw) + "%"
 
-	matches := make(map[uint32]*historyMatch)
-	order := make([]uint32, 0, maxResults+1)
-	// 参数用指针：Chats 内含 sync.Mutex，按值传递会触发 go vet 的 copylocks。
-	add := func(chat *structs.Chats) *historyMatch {
-		if m, ok := matches[chat.ID]; ok {
-			return m
-		}
-		m := &historyMatch{
-			ChatID:    chat.ID,
-			Title:     historyChatTitle(chat),
-			UpdatedAt: chat.UpdatedAt,
-		}
-		matches[chat.ID] = m
-		order = append(order, chat.ID)
-		return m
-	}
-
-	// 1) 标题 / AI 标题
+	var hits []historyHit
 	tq := db.Select("id", "title", "ai_title", "updated_at").
 		Where("title LIKE ? ESCAPE '\\' OR ai_title LIKE ? ESCAPE '\\'", like, like)
 	if scopeID != 0 {
@@ -134,111 +222,34 @@ func searchHistorySessions(db *gorm.DB, query string, scopeID, currentID uint32,
 		tq = tq.Where("id <> ?", currentID)
 	}
 	var titleRows []structs.Chats
-	if err := tq.Order("updated_at DESC").Limit(maxResults).Find(&titleRows).Error; err != nil {
+	if err := tq.Order("updated_at DESC").Limit(historyMaxResults).Find(&titleRows).Error; err != nil {
 		return nil, err
 	}
 	for i := range titleRows {
-		add(&titleRows[i]).MatchedTitle = true
+		hits = append(hits, historyHit{
+			ChatID:    titleRows[i].ID,
+			CreatedAt: titleRows[i].UpdatedAt.Unix(),
+			Title:     historyChatTitle(&titleRows[i]),
+			Text:      historyChatTitle(&titleRows[i]),
+			MatchedBy: "title",
+		})
 	}
 
-	// 2) session id（query 是纯数字时）
 	if id, ok := parseSessionID(raw); ok && (scopeID == 0 || scopeID == id) && (scopeID != 0 || id != currentID) {
 		var chat structs.Chats
-		err := db.Select("id", "title", "ai_title", "updated_at").First(&chat, id).Error
-		if err == nil {
-			add(&chat).MatchedID = true
+		if err := db.Select("id", "title", "ai_title", "updated_at").First(&chat, id).Error; err == nil {
+			hits = append(hits, historyHit{
+				ChatID:    chat.ID,
+				CreatedAt: chat.UpdatedAt.Unix(),
+				Title:     historyChatTitle(&chat),
+				Text:      historyChatTitle(&chat),
+				MatchedBy: "session id",
+			})
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
 		}
 	}
-
-	// 3) 消息内容
-	mq := db.Model(&structs.Messages{}).
-		Select("id", "chat_id", "type", "delta").
-		Where("type IN (?, ?)", structs.MessagesRoleUser, structs.MessagesRoleAgent).
-		Where("delta LIKE ? ESCAPE '\\'", like)
-	if scopeID != 0 {
-		mq = mq.Where("chat_id = ?", scopeID)
-	} else {
-		mq = mq.Where("chat_id <> ?", currentID)
-	}
-	scanLimit := min(maxResults*8, historyMaxMessageScan)
-	var hits []structs.Messages
-	if err := mq.Order("id DESC").Limit(scanLimit).Find(&hits).Error; err != nil {
-		return nil, err
-	}
-
-	chatCache := make(map[uint32]*structs.Chats, len(order))
-	for _, hit := range hits {
-		m, ok := matches[hit.ChatID]
-		if !ok {
-			chat, cached := chatCache[hit.ChatID]
-			if !cached {
-				var row structs.Chats
-				err := db.Select("id", "title", "ai_title", "updated_at").First(&row, hit.ChatID).Error
-				if err != nil {
-					continue
-				}
-				chatCache[hit.ChatID] = &row
-				chat = &row
-			}
-			m = add(chat)
-		}
-		if len(m.Snippets) >= historySnippetsPerChat {
-			continue
-		}
-		role := "User"
-		if hit.Type == structs.MessagesRoleAgent {
-			role = "Assistant"
-		}
-		m.Snippets = append(m.Snippets, historySnippet{
-			MsgID: hit.ID,
-			Role:  role,
-			Text:  historySnippetText(hit.Delta, raw),
-		})
-	}
-
-	// 片段按消息时间正序（命中扫描是倒序）
-	for _, id := range order {
-		m := matches[id]
-		for i, j := 0, len(m.Snippets)-1; i < j; i, j = i+1, j-1 {
-			m.Snippets[i], m.Snippets[j] = m.Snippets[j], m.Snippets[i]
-		}
-	}
-
-	list := make([]historyMatch, 0, len(order))
-	for _, id := range order {
-		m := matches[id]
-		// 普通搜索只保留真正命中的会话；scope 模式同理，没有命中就返回 "No history
-		// matches found in session N"。
-		if len(m.Snippets) == 0 && !m.MatchedID && !m.MatchedTitle {
-			continue
-		}
-		list = append(list, *m)
-	}
-
-	// id 命中优先，其次标题命中，最后内容命中；同组内按最近活跃排序。
-	rank := func(m historyMatch) int {
-		switch {
-		case m.MatchedID:
-			return 0
-		case m.MatchedTitle:
-			return 1
-		default:
-			return 2
-		}
-	}
-	sort.SliceStable(list, func(i, j int) bool {
-		ri, rj := rank(list[i]), rank(list[j])
-		if ri != rj {
-			return ri < rj
-		}
-		return list[i].UpdatedAt.After(list[j].UpdatedAt)
-	})
-	if len(list) > maxResults {
-		list = list[:maxResults]
-	}
-	return list, nil
+	return hits, nil
 }
 
 func historyChatTitle(chat *structs.Chats) string {
@@ -264,8 +275,8 @@ func escapeLikePattern(s string) string {
 }
 
 // historySnippetText 把命中位置附近的文本压成一行摘要。
-func historySnippetText(delta, query string) string {
-	flat := strings.Join(strings.Fields(delta), " ")
+func historySnippetText(text, query string) string {
+	flat := strings.Join(strings.Fields(text), " ")
 	lowerFlat := strings.ToLower(flat)
 	idx := strings.Index(lowerFlat, strings.ToLower(query))
 	if idx < 0 {
@@ -298,35 +309,36 @@ func truncateRunes(s string, maxRunes int) string {
 	return string(runes[:maxRunes]) + "..."
 }
 
-// formatHistoryMatches 格式化 history 模式结果。
-func formatHistoryMatches(matches []historyMatch, scopeID uint32) string {
-	if len(matches) == 0 {
+// formatHistoryHits 格式化 history 模式结果。
+func formatHistoryHits(hits []historyHit, query string, scopeID uint32) string {
+	if len(hits) == 0 {
 		if scopeID != 0 {
 			return fmt.Sprintf("No history matches found in session %d.", scopeID)
 		}
-		return "No history sessions found."
+		return "No history matches found."
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "Found %d session(s) with history matches:\n\n", len(matches))
-	for _, m := range matches {
-		title := m.Title
+	fmt.Fprintf(&b, "Found %d history match(es):\n\n", len(hits))
+	for _, h := range hits {
+		title := h.Title
 		if title == "" {
 			title = "(untitled)"
 		}
-		fmt.Fprintf(&b, "[session %d] %s", m.ChatID, title)
-		if !m.UpdatedAt.IsZero() {
-			fmt.Fprintf(&b, " (updated %s)", m.UpdatedAt.Local().Format("2006-01-02 15:04"))
+		stamp := ""
+		if h.CreatedAt > 0 {
+			stamp = time.Unix(h.CreatedAt, 0).Local().Format("2006-01-02 15:04")
 		}
-		b.WriteString("\n")
-		if m.MatchedID {
-			b.WriteString("  matched: session id\n")
+		if stamp != "" {
+			fmt.Fprintf(&b, "[history %s] session %d (%s)\n", stamp, h.ChatID, title)
+		} else {
+			fmt.Fprintf(&b, "[history] session %d (%s)\n", h.ChatID, title)
 		}
-		if m.MatchedTitle {
-			b.WriteString("  matched: title\n")
-		}
-		for _, s := range m.Snippets {
-			fmt.Fprintf(&b, "  [%s #%d] %s\n", s.Role, s.MsgID, s.Text)
+		fmt.Fprintf(&b, "  matched: %s\n", h.MatchedBy)
+		if h.MatchedBy == "content" {
+			fmt.Fprintf(&b, "  %s\n", historySnippetText(h.Text, query))
+		} else {
+			fmt.Fprintf(&b, "  %s\n", h.Text)
 		}
 		b.WriteString("\n")
 	}

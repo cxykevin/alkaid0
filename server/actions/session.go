@@ -1109,7 +1109,9 @@ func loadSession(cwd string, id *uint32, knowID bool, hidden ...bool) (*structs.
 			if err := codebase.RunIndex(context.Background(), cwd, nil); err != nil {
 				logger.Debug("auto index: %v", err)
 			}
-			indexTempfsAndChatHistory(cwd)
+			indexTempfs(cwd)
+			// 历史索引：只补当前会话（其它会话由 /index history 或释放兜底处理）。
+			indexSessionHistory(sess, cwd)
 		}()
 
 		obj.loop = loop.New(sess)
@@ -1352,6 +1354,10 @@ func loadSession(cwd string, id *uint32, knowID bool, hidden ...bool) (*structs.
 					sess.Title == "" && sess.AITitle == "" {
 					generateTitle(sess, sessID, false)
 				}
+				// 回合结束：把本轮（user + 最后一条 assistant 正文）写入会话历史索引。
+				// 同步落 BM25，向量嵌入由 codebase 队列异步完成；本回调随后返回，
+				// 会话释放的 WaitCallback 会等它结束，避免释放后仍写索引库。
+				indexLastHistoryTurn(sess, sess.Root)
 				// 回合结束（end_turn / cancelled / refusal）：同步执行 OnTaskFinish 钩子
 				// （阻塞到命令退出），钩子拿到 SESSION_ID / SESSION_PATH。
 				hooks.Run(hooks.EventTaskFinish, sess.ID, sess.Root)
@@ -1430,67 +1436,6 @@ func loadSession(cwd string, id *uint32, knowID bool, hidden ...bool) (*structs.
 	obj := sessions[sessID]
 	obj.referCnt++
 	return obj.session, nil
-}
-
-// indexChatHistory 触发会话历史的后台索引，返回等待后台任务收尾的 join 函数。
-//
-// 调用方（关闭会话 / 延迟释放）必须在返回前 join：后台任务里的 CheckContentHash
-// 与 AddToQueue 会按目录重新打开索引库（getOrCreateDB），若此时目录相关资源
-// 已经清理，就会出现「释放后仍在写索引库」的竞态。
-func indexChatHistory(session *structs.Chats, cwd string) func(timeout time.Duration) bool {
-	skip := func(time.Duration) bool { return true }
-	if session == nil || session.DB == nil {
-		return skip
-	}
-
-	var messages []structs.Messages
-	if err := structs.OnActiveBranch(session.DB, session.ID).Where("type IN (0, 1)").
-		Order("id ASC").
-		Find(&messages).Error; err != nil {
-		logger.Warn("index chat history: query messages failed: %v", err)
-		return skip
-	}
-	if len(messages) == 0 {
-		logger.Debug("index chat history: no user/agent messages for session %d", session.ID)
-		return skip
-	}
-
-	var buf strings.Builder
-	for _, msg := range messages {
-		role := "User"
-		if msg.Type == 1 { // MessagesRoleAgent
-			role = "Assistant"
-		}
-		_, _ = fmt.Fprintf(&buf, "[%s]\n%s\n\n", role, msg.Delta)
-	}
-
-	contentStr := buf.String()
-	if contentStr == "" {
-		return skip
-	}
-
-	// 后台静默索引
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		filePath := fmt.Sprintf("chathistory/%d", session.ID)
-		if same, _ := codebase.CheckContentHash(cwd, filePath, "", contentStr); !same {
-			_ = codebase.AddToQueue(cwd, codebase.EmbedTask{
-				FilePath:    filePath,
-				FullContent: contentStr,
-				EmbedText:   contentStr,
-				Tags:        []string{"chathistory"},
-			})
-		}
-	}()
-	return func(timeout time.Duration) bool {
-		select {
-		case <-done:
-			return true
-		case <-time.After(timeout):
-			return false
-		}
-	}
 }
 
 // closePermDone 关闭会话的权限等待信号（防重复关闭；permDone 未初始化时为 no-op）
@@ -1580,7 +1525,7 @@ func releaseSessionResources(obj *sessionObj, sessionID string) {
 	if obj.loop != nil && !obj.loop.WaitCallback(5*time.Second) {
 		logger.Warn("session %s: callback goroutine still running after 5s, closing DB anyway", sessionID)
 	}
-	waitIndex := indexChatHistory(obj.session, obj.cwd)
+	waitIndex := indexChatHistoryIncremental(obj.session, obj.cwd)
 	obj.stopWorkflowQueue()
 	closeDB(obj.cwd)
 	// 等后台索引收尾后再返回：它可能重新打开该目录的索引库，与释放后的目录清理相互踩踏。
