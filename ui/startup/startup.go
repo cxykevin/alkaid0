@@ -34,7 +34,13 @@ import (
 	"github.com/cxykevin/alkaid0/tools/tools/trace"
 )
 
-const alkaid0IgnoreEntry = "\n# alkaid0\n.alkaid0/\n.alk_*\n"
+// alkaid0IgnoreEntries 是启动时写入全局 git 忽略文件的默认条目。
+// 新增条目只改这里：appendIgnoreIfMissing 会逐条补齐缺失项。
+var alkaid0IgnoreEntries = []string{
+	".alkaid0/",  // 工作区元数据目录
+	".alk_*",     // 内部临时 / 调试文件
+	"*.alkmount", // file 工具 mount 创建的工作区挂载链接（<name>.alkmount）
+}
 
 // 命令执行模块的宿主钩子：配置/日志目录对沙盒不可读写，挂载表沿用运行用户。
 func init() {

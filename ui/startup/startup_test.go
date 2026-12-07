@@ -37,8 +37,10 @@ func TestAppendIgnoreIfMissing(t *testing.T) {
 		t.Fatalf("read file error: %v", err)
 	}
 	content := string(data)
-	if !strings.Contains(content, ".alkaid0/") {
-		t.Fatalf("expected .alkaid0/ entry, got: %q", content)
+	for _, entry := range []string{".alkaid0/", ".alk_*", "*.alkmount"} {
+		if !strings.Contains(content, entry) {
+			t.Fatalf("expected %q entry, got: %q", entry, content)
+		}
 	}
 
 	if err := appendIgnoreIfMissing(path); err != nil {
@@ -49,8 +51,41 @@ func TestAppendIgnoreIfMissing(t *testing.T) {
 		t.Fatalf("read file error: %v", err)
 	}
 	content = string(data)
-	if strings.Count(content, ".alkaid0/") != 1 {
-		t.Fatalf("expected single .alkaid0/ entry, got: %q", content)
+	if got := strings.Count(content, ".alkaid0/"); got != 1 {
+		t.Fatalf("expected single .alkaid0/ entry, got %d: %q", got, content)
+	}
+	if got := strings.Count(content, "*.alkmount"); got != 1 {
+		t.Fatalf("expected single *.alkmount entry, got %d: %q", got, content)
+	}
+}
+
+// 升级场景：全局 gitignore 里已有旧的两条，追加时只补 *.alkmount，不重复旧条目。
+func TestAppendIgnoreIfMissing_AddsAlkMountToExistingBlock(t *testing.T) {
+	tempDir := t.TempDir()
+	path := filepath.Join(tempDir, "gitignore")
+
+	old := "# alkaid0\n.alkaid0/\n.alk_*\n"
+	if err := os.WriteFile(path, []byte(old), 0644); err != nil {
+		t.Fatalf("write file error: %v", err)
+	}
+
+	if err := appendIgnoreIfMissing(path); err != nil {
+		t.Fatalf("appendIgnoreIfMissing error: %v", err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read file error: %v", err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "*.alkmount") {
+		t.Fatalf("expected *.alkmount entry, got: %q", content)
+	}
+	if got := strings.Count(content, ".alkaid0/"); got != 1 {
+		t.Fatalf("expected single .alkaid0/ entry after upgrade, got %d: %q", got, content)
+	}
+	if got := strings.Count(content, ".alk_*"); got != 1 {
+		t.Fatalf("expected single .alk_* entry after upgrade, got %d: %q", got, content)
 	}
 }
 

@@ -166,15 +166,20 @@ func appendIgnoreIfMissing(path string) error {
 		return err
 	}
 	content := string(data)
-	// 分别判断 .alkaid0/ 与 .alk_* 两条目，缺哪个补哪个（追加整块，gitignore 幂等），
-	// 避免已含其一就提前返回导致另一条永不生效
-	hasAlkaid0 := strings.Contains(content, ".alkaid0/")
-	hasAlkStar := strings.Contains(content, ".alk_*")
-	if hasAlkaid0 && hasAlkStar {
+
+	// 逐条判断缺失项，只补缺失的部分（gitignore 幂等）：
+	// 既避免已含旧条目时提前返回导致新条目永不生效，也避免整块追加产生重复。
+	missing := make([]string, 0, len(alkaid0IgnoreEntries))
+	for _, entry := range alkaid0IgnoreEntries {
+		if !strings.Contains(content, entry) {
+			missing = append(missing, entry)
+		}
+	}
+	if len(missing) == 0 {
 		return nil
 	}
 
-	content = strings.TrimRight(content, "\n") + alkaid0IgnoreEntry
+	content = strings.TrimRight(content, "\n") + "\n# alkaid0\n" + strings.Join(missing, "\n") + "\n"
 	logger.Info("append gitignore file")
 	return os.WriteFile(path, []byte(content), 0644)
 }
