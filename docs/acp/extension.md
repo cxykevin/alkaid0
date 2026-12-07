@@ -472,7 +472,8 @@ workflow 终端的临时对象内容不是原始 stdout，而是按事件流渲�
 ```
 
   - `workflow` 与快照通知中的 `workflow` 同构；`workflowId` 当前等于 run ID（dynworkflow 的 flow id 见事件里的 `workflow` 字段与 `logs[].payload.workflow`）；`name` 与 `currentAgent` 为**预留字段，当前恒为空字符串**（服务端尚未写入）。
-  - `graph` / `agentState` 为 JSON 快照，无数据时省略；`logs` 按 `sequence` 升序返回全部事件，每项含 `sequence`、`type`、`nodeId`、`agentIndex`、`payload`（持久化的结构化事件）、`raw`（原始 JSONL 行）、`createdAt`。
+  - `graph` / `agentState` 为 JSON 快照，无数据时省略；`logs` 按 `sequence` 升序返回事件，每项含 `sequence`、`type`、`nodeId`、`agentIndex`、`payload`（持久化的结构化事件）、`raw`（原始 JSONL 行）、`createdAt`。
+  - 单个 JSON-RPC 帧受客户端读上限（4 MiB）约束，因此响应整体（`workflow` + `graph` + `agentState` + `logs`）被限制在该上限以内：事件日志按序列化后的实际字节数从最新往前收集，装不下时**只返回最近的一部分**并置 `logsTruncated: true`（更早的事件被省略）；`graph` 很大时日志可用预算会相应收缩，极端情况下 `logs` 为空。需要更早的日志时请按 `sequence` 分页/缩小范围查询，不要期待一次拿到全部事件。
   - `status` 优先取活动 Job 的实时状态（`running` / `finished` / `killed`），Job 不在内存时用持久化终态。
   - 该 run 从未产生事件（库内无记录）、`runId` 不属于本会话或不是 workflow 时返回错误；可选字段 `error` 仅在失败时出现。
 

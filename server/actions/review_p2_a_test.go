@@ -103,11 +103,11 @@ func TestPersistWorkflowEventIsolatedPerChat(t *testing.T) {
 		Raw:  []byte(`{"nodes":["node-B"]}`),
 	})
 
-	snapA, err := workflowSnapshot(db, ids[0], runID, "")
+	snapA, err := workflowSnapshot(db, ids[0], runID, "", true)
 	if err != nil {
 		t.Fatalf("session A snapshot: %v", err)
 	}
-	snapB, err := workflowSnapshot(db, ids[1], runID, "")
+	snapB, err := workflowSnapshot(db, ids[1], runID, "", true)
 	if err != nil {
 		t.Fatalf("session B snapshot（B 的 workflow 行被 A 的 run_id 覆盖/无法创建）: %v", err)
 	}

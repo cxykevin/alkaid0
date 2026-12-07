@@ -131,6 +131,9 @@ type SessionWorkflowStatusResponse struct {
 	Graph      any    `json:"graph,omitempty"`
 	AgentState any    `json:"agentState,omitempty"`
 	Logs       []any  `json:"logs,omitempty"`
+	// LogsTruncated 表示事件日志超过单帧预算，只返回了最近的一部分
+	// （更早的事件被省略，见 workflowStatusFrameLimit）。
+	LogsTruncated bool `json:"logsTruncated,omitempty"`
 }
 type SessionWorkflowInputRequest struct {
 	SessionID string         `json:"sessionId"`
@@ -178,6 +181,49 @@ func activeWorkflowJob(req SessionWorkflowRequest) (*runTool.Job, error) {
 	return job, nil
 }
 
+// workflowStatusFrameLimit 是客户端（alcoh）对单个 JSON-RPC 帧的默认读上限
+// （internal/acp/transport_desktop.go 的 defaultMaxRPCLine）。服务端返回的
+// workflow/status 响应必须能装进这个上限：长 workflow 会积累上千条事件，响应
+// 一旦超过它，客户端 ReadMessage 报 read limit exceeded 后直接关闭连接，表现为
+// 「查看 workflow 信息时 ACP 连接挂掉」。
+const workflowStatusFrameLimit = 4 << 20
+
+// workflowStatusFrameMargin 预留给 JSON-RPC 外层包装、字段名与空白。
+const workflowStatusFrameMargin = 192 << 10
+
+// workflowLogEntry 构造响应里的一条事件日志（payload / raw 均为解码后的 JSON）。
+func workflowLogEntry(event structs.WorkflowEvents) map[string]any {
+	return map[string]any{"sequence": event.Sequence, "type": event.Type, "nodeId": event.NodeID, "agentIndex": event.AgentIndex, "payload": decodeWorkflowJSON(event.PayloadJSON), "raw": decodeWorkflowJSON(event.RawJSON), "createdAt": event.CreatedAt.UTC().Format(time.RFC3339Nano)}
+}
+
+// workflowLogEntryCost 返回一条日志在最终响应里实际占用的字节数：直接序列化
+// 条目来量，而不是按 payload/raw 的长度估算——json.Marshal 会把 < > & 转义成
+// \u003c 等形式（最多 6 字节/字符），日志里带代码或 HTML 时按原始长度估算会
+// 明显偏低，仍可能把整帧顶过客户端的读上限。
+func workflowLogEntryCost(entry any) int {
+	data, err := json.Marshal(entry)
+	if err != nil {
+		// 无法序列化的条目不能进响应，按超预算处理让它被截掉。
+		return workflowStatusFrameLimit
+	}
+	return len(data) + 1 // 数组元素之间的逗号
+}
+
+// workflowLogStart 返回事件列表中应当返回的第一条下标：从最新事件往前累计，
+// 直到超出预算为止；最新的单条日志本身就超预算时返回 len(events)（日志全空，
+// 由调用方置 logsTruncated）。
+func workflowLogStart(events []structs.WorkflowEvents, budget int) int {
+	total := 0
+	for i := len(events) - 1; i >= 0; i-- {
+		cost := workflowLogEntryCost(workflowLogEntry(events[i]))
+		if total+cost > budget {
+			return i + 1
+		}
+		total += cost
+	}
+	return 0
+}
+
 func decodeWorkflowJSON(raw string) any {
 	if raw == "" {
 		return nil
@@ -189,7 +235,7 @@ func decodeWorkflowJSON(raw string) any {
 	return value
 }
 
-func workflowSnapshot(db *gorm.DB, chatID uint32, runID, activeStatus string) (SessionWorkflowStatusResponse, error) {
+func workflowSnapshot(db *gorm.DB, chatID uint32, runID, activeStatus string, withLogs bool) (SessionWorkflowStatusResponse, error) {
 	var row structs.Workflows
 	if err := db.Where("chat_id = ? AND run_id IN ?", chatID, workflowStoredRunIDs(chatID, runID)).First(&row).Error; err != nil {
 		return SessionWorkflowStatusResponse{}, err
@@ -198,14 +244,6 @@ func workflowSnapshot(db *gorm.DB, chatID uint32, runID, activeStatus string) (S
 	if activeStatus != "" {
 		status = activeStatus
 	}
-	var events []structs.WorkflowEvents
-	if err := db.Where("chat_id = ? AND workflow_id IN ?", chatID, workflowStoredRunIDs(chatID, runID)).Order("sequence ASC").Find(&events).Error; err != nil {
-		return SessionWorkflowStatusResponse{}, err
-	}
-	logs := make([]any, 0, len(events))
-	for _, event := range events {
-		logs = append(logs, map[string]any{"sequence": event.Sequence, "type": event.Type, "nodeId": event.NodeID, "agentIndex": event.AgentIndex, "payload": decodeWorkflowJSON(event.PayloadJSON), "raw": decodeWorkflowJSON(event.RawJSON), "createdAt": event.CreatedAt.UTC().Format(time.RFC3339Nano)})
-	}
 	workflow := map[string]any{"workflowId": row.WorkflowID, "runId": workflowDisplayRunID(chatID, row.RunID), "terminalId": row.TerminalID, "name": row.Name, "status": status, "currentNode": row.CurrentNode, "currentAgent": row.CurrentAgent, "lastSequence": row.LastSequence, "createdAt": row.CreatedAt.UTC().Format(time.RFC3339Nano), "updatedAt": row.UpdatedAt.UTC().Format(time.RFC3339Nano)}
 	if row.Error != "" {
 		workflow["error"] = row.Error
@@ -213,7 +251,33 @@ func workflowSnapshot(db *gorm.DB, chatID uint32, runID, activeStatus string) (S
 	if row.ResultPath != "" {
 		workflow["resultPath"] = row.ResultPath
 	}
-	return SessionWorkflowStatusResponse{RunID: runID, TerminalID: row.TerminalID, Status: status, Workflow: workflow, Graph: decodeWorkflowJSON(row.GraphJSON), AgentState: decodeWorkflowJSON(row.AgentStateJSON), Logs: logs}, nil
+	resp := SessionWorkflowStatusResponse{RunID: runID, TerminalID: row.TerminalID, Status: status, Workflow: workflow, Graph: decodeWorkflowJSON(row.GraphJSON), AgentState: decodeWorkflowJSON(row.AgentStateJSON)}
+	if !withLogs {
+		// 快照通知只带 workflow / graph / agentState，不必把全部事件读出来。
+		return resp, nil
+	}
+	// 日志预算 = 单帧上限 - 包装余量 - 除日志外各字段的实际大小。graph 很大时
+	// 预算自动收缩，保证整帧始终装进客户端的读上限。
+	budget := workflowStatusFrameLimit - workflowStatusFrameMargin
+	if base, err := json.Marshal(resp); err == nil {
+		budget -= len(base) + len(`,"logs":[],"logsTruncated":true`)
+	}
+	if budget < 0 {
+		budget = 0
+	}
+	var events []structs.WorkflowEvents
+	if err := db.Where("chat_id = ? AND workflow_id IN ?", chatID, workflowStoredRunIDs(chatID, runID)).Order("sequence ASC").Find(&events).Error; err != nil {
+		return SessionWorkflowStatusResponse{}, err
+	}
+	start := workflowLogStart(events, budget)
+	if start < len(events) {
+		resp.Logs = make([]any, 0, len(events)-start)
+		for _, event := range events[start:] {
+			resp.Logs = append(resp.Logs, workflowLogEntry(event))
+		}
+	}
+	resp.LogsTruncated = start > 0
+	return resp, nil
 }
 
 func SessionWorkflowStatus(req SessionWorkflowRequest, _ func(string, any, *string) error, _ uint64) (SessionWorkflowStatusResponse, error) {
@@ -235,7 +299,7 @@ func SessionWorkflowStatus(req SessionWorkflowRequest, _ func(string, any, *stri
 			activeStatus = job.Status().String()
 		}
 	}
-	return workflowSnapshot(db, chatID, req.RunID, activeStatus)
+	return workflowSnapshot(db, chatID, req.RunID, activeStatus, true)
 }
 
 func SessionWorkflowInput(req SessionWorkflowInputRequest, _ func(string, any, *string) error, _ uint64) (SessionWorkflowInputResponse, error) {
@@ -353,7 +417,7 @@ func loadWorkflowSnapshot(sessionID, cwd string, chatID uint32, runID string, jo
 		return SessionWorkflowStatusResponse{}, false
 	}
 	defer closeDB(cwd)
-	snap, err := workflowSnapshot(db, chatID, runID, activeStatus)
+	snap, err := workflowSnapshot(db, chatID, runID, activeStatus, false)
 	if err != nil {
 		if activeStatus == "" {
 			// 既没有 workflow 记录、内存中也不是 workflow 终端
