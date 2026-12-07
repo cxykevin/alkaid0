@@ -52,6 +52,10 @@ var AgentCapabilities = u.H{
 	"alk.cxykevin.top/background": u.H{},
 	// 会话 role（agent tag）：role/get | role/set + configOptions 的 role 选项。
 	"alk.cxykevin.top/role": u.H{},
+	// 进程级自身状态通知：alk.cxykevin.top/notification/list + 推送
+	// alk.cxykevin.top/notification（如 Python 环境初始化中/失败）。
+	// 客户端需在 initialize 中显式声明同名能力才会收到推送。
+	"alk.cxykevin.top/notification": u.H{},
 }
 
 // AgentInfo 服务端信息常量
@@ -77,6 +81,12 @@ func Initialize(req InitializeRequest, call func(string, any, *string) error, co
 	// 客户端可能晚于 session/new 才 initialize：声明能力后补推已绑定会话的队列快照。
 	if connDeclaresMsgQueue(req.Capabilities) {
 		go notifyMsgQueueForConn(connID)
+	}
+	// 进程级通知：登记连接级推送回调（不依赖会话），声明了能力的连接立即补推
+	// 当前快照。initialize 可能晚于 session/new，这条路径同样要覆盖。
+	registerNotifyConn(connID, call)
+	if connDeclaresCapability(req.Capabilities, notificationCapability) {
+		pushNotificationSnapshotToConn(connID, call)
 	}
 	return InitializeResponse{
 		ProtocolVersion: protoVersion,

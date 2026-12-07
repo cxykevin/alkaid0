@@ -15,6 +15,9 @@ func InitFuncs(srv *jsonrpc.Server) {
 	rpcSrv = srv
 	logger.Info("init functions")
 
+	// 进程级自身状态通知：把存储变更接到连接广播上（只订阅一次）。
+	subscribeNotificationBroadcast()
+
 	{ // 系统
 		jsonrpc.Set(srv, "initialize", Initialize)
 		jsonrpc.Set(srv, "_close", Close)
@@ -25,6 +28,10 @@ func InitFuncs(srv *jsonrpc.Server) {
 		jsonrpc.Set(srv, "alk.cxykevin.top/reload_config", reloadFunc)
 
 		jsonrpc.Set(srv, "alk.cxykevin.top/usage", Usage)
+
+		// 进程级自身状态通知（Python 环境初始化中/失败等）。
+		// 推送方法与能力标记同名，见 docs/acp/extension.md。
+		jsonrpc.Set(srv, "alk.cxykevin.top/notification/list", NotificationList)
 	}
 
 	{ // 会话
@@ -101,5 +108,8 @@ func Close(req any, call func(string, any, *string) error, connID uint64) (any, 
 	clientConnCapsMu.Lock()
 	delete(clientConnCaps, connID)
 	clientConnCapsMu.Unlock()
+	// 进程级通知的回调按连接维护，连接关闭时必须清理，避免向已断开的
+	// 连接反复写入（同时防止 connID 复用后串号）。
+	unregisterNotifyConn(connID)
 	return nil, nil
 }

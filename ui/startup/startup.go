@@ -20,6 +20,7 @@ import (
 	"github.com/cxykevin/alkaid0/helper"
 	"github.com/cxykevin/alkaid0/log"
 	"github.com/cxykevin/alkaid0/mock/openai"
+	"github.com/cxykevin/alkaid0/notify"
 	"github.com/cxykevin/alkaid0/product"
 	"github.com/cxykevin/alkaid0/prompts"
 	"github.com/cxykevin/alkaid0/provider/request"
@@ -141,8 +142,11 @@ func Startup() {
 			fmt.Fprintf(os.Stderr, "config: save after load failed: %v\n", err)
 		}
 	}
-	// 异步初始化 Python venv，不阻塞启动
+	// 异步初始化 Python venv，不阻塞启动；初始化中/失败通过进程级通知上报
+	// 给前端（没有消息就是好消息，成功后通知自动清除）。
+	markPythonInitStarted(notify.Default())
 	pythonenv.InitializeAsync(pythonenv.Config{Path: config.GlobalConfig.Python.Path, Source: config.GlobalConfig.Python.Source}, config.Path())
+	go watchPythonInit(notify.Default(), pythonenv.IsReady, pythonenv.InitError, pythonInitPollInterval)
 	log.Load()
 	if os.Getenv("ALKAID0_DEBUG") != "true" {
 		defer log.SolvePanic()

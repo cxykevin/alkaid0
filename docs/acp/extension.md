@@ -54,7 +54,8 @@ alkaid0 对于客户端并 **不强制** 要求客户端初始化，这与 [ACP 
   "alk.cxykevin.top/cron": {},
   "alk.cxykevin.top/goal": {},
   "alk.cxykevin.top/background": {},
-  "alk.cxykevin.top/role": {}
+  "alk.cxykevin.top/role": {},
+  "alk.cxykevin.top/notification": {}
 }
 ```
 
@@ -65,6 +66,8 @@ alkaid0 对于客户端并 **不强制** 要求客户端初始化，这与 [ACP 
 `alk.cxykevin.top/msgqueue` 表示服务端支持会话消息队列。**客户端必须在自己的 `initialize` 请求 `capabilities` 顶层显式声明同名键**（值为 `{}` 或 `true`；缺失、`false` 或 `null` 均视为不支持），服务端才会向该连接推送队列事件（见 §2.8）。未声明的客户端不会收到任何 `msgqueue` 推送，但其 `session/prompt` 仍然可用：提交时服务端会走「终止当前生成 + 合并发送」的降级路径（见 §2.8 末尾）。
 
 `alk.cxykevin.top/role` 表示服务端支持会话级 role（agent tag）：`session/new` 的 `alk.cxykevin.top/session/role` 参数、`configOptions` 中 `configId: "role"`、`session/set_config_option` 的 role 分支、私有方法 `.../session/role/get` / `.../session/role/set`（见 §3.13/§4.2），以及 `session/list` 每项返回的 `role` 字段。纯请求-响应 + `config_option_update` 广播，不要求客户端额外声明。
+
+`alk.cxykevin.top/notification` 表示服务端支持**进程级自身状态通知**：Python 虚拟环境初始化中/失败这类与具体会话无关的服务端状态，通过 `.../notification/list` 拉取、通过 `alk.cxykevin.top/notification` 推送（见 §3.14）。**客户端必须在自己的 `initialize` 请求 `capabilities` 顶层显式声明同名键**（值为 `{}` 或 `true`）才会收到推送；未声明的客户端仍可主动调用 `.../notification/list` 轮询。
 
 其中 `alk.cxykevin.top/alkaid0/v0.4`、`alk.cxykevin.top/alkaid0/v0.5`、`alk.cxykevin.top/alkaid0/v0.6` 与 `alk.cxykevin.top/alkaid0/v0.7` 为 alkaid0 扩展协议版本能力标记。v0.7 包含 prompt 的图片内容块与 `@image/{id}` 图片库（`session/prompt` 的 image 块、`read` / `fs/read` 取图、`user_message` 缩略图，见 §4.3）；v0.6 包含已结束终端会话内容查询（`alk.cxykevin.top/session/terminal/history`）、`tool_call_update` 顶层的 `alk.cxykevin.top/terminal_id`（终端 ID 与 run id 统一为 `@temp/run/<n>`，终端内容持久化于该路径，见 §5.4）；v0.5 包含 dynworkflow stdout 握手、workflow stdio 控制、workflow 状态持久化、workflow/update_xxx 实时广播与 workflow 快照通知。**v0.5 不提供 workflow 列表方法**——workflow 的枚举统一走 `alk.cxykevin.top/session/terminal/list`（活动）与 `.../terminal/history`（已结束）的 `workflow` 标记（见 §3.1/§3.2）。v0.4 能力保持兼容。
 
@@ -854,6 +857,61 @@ role 的取值是 `config.Agent.Agents` 或内置代理里的 tag 名（即 `<ag
 // 响应
 { "jsonrpc": "2.0", "id": 1, "result": { "role": "reviewer" } }
 ```
+
+### 3.14. 进程级自身状态通知 `alk.cxykevin.top/notification`
+
+报告 **alkaid0 进程自身**（而不是某个会话）的状态，例如 Python 虚拟环境初始化中 / 失败。能力标记 `alk.cxykevin.top/notification`（见 §1.1）。这类状态与具体会话无关，因此既不挂在某个 `sessionId` 下，也不使用 `session/update`。
+
+**核心语义（“没有消息就是好消息”）**：只有「进行中 / 警告 / 失败」这类需要用户关注的状态才会出现在列表中；相关任务恢复正常后由生产者**立即移除**，列表为空即表示一切正常。通知是**进程内内存态**数据，不落库；服务进程重启后由各生产者重新上报。
+
+#### 推送 `alk.cxykevin.top/notification`（服务端 → 客户端）
+
+`initialize` 时显式声明了能力的连接会在以下时机收到推送（JSON-RPC 通知，无 `id`）：
+
+- 任一通知新增 / 状态变化 / 被移除时，向所有声明能力的连接广播**全量快照**；
+- `initialize` 返回后立即向该连接补推一次当前快照（空列表也推，客户端据此确认一切正常并清除旧缓存）。
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "alk.cxykevin.top/notification",
+  "params": {
+    "revision": 3,
+    "notifications": [
+      {
+        "api": "python.venv",
+        "status": "error",
+        "title": "Python 环境",
+        "message": "Python 环境初始化失败",
+        "detail": "pip install failed: connection reset",
+        "createdAt": "2026-12-07T21:00:00Z",
+        "updatedAt": "2026-12-07T21:00:12Z"
+      }
+    ]
+  }
+}
+```
+
+- `revision` ***number(uint64)***：每次变更递增，客户端可据此丢弃乱序 / 过期快照。
+- `notifications` ***Notification[]***：**全量**列表，按 `api` 升序；空数组表示一切正常。
+
+`Notification`：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `api` | ***string*** | 稳定标识，前端按它区分展示（当前内置 `python.venv`）。 |
+| `status` | ***string*** | `pending`（进行中）/ `warning`（降级）/ `error`（失败）。没有 `success`：成功的语义就是该通知被移除。 |
+| `title` | ***string?*** | 简短标题。 |
+| `message` | ***string*** | 面向用户的一句话说明。 |
+| `detail` | ***string?*** | 补充细节（如错误原因）。 |
+| `createdAt` | ***string*** | 首次出现时间（RFC 3339）。 |
+| `updatedAt` | ***string*** | 最近更新时间（RFC 3339）。 |
+
+#### 拉取 `alk.cxykevin.top/notification/list`
+
+请求参数为空对象（或省略）。响应与推送的 `params` 同构（`{ revision, notifications }`）。纯请求-响应，**不要求**连接声明能力；晚建连、未声明能力的客户端可用它主动轮询，行为等价于推送的最后一条快照。
+
+> 当前生产者：`python.venv` —— 服务端启动时立即上报 `pending`（“正在初始化 Python 虚拟环境…”），初始化成功后**立即移除**（无消息），失败则保留 `error` 并附 `detail`。外部 `pythonenv` 依赖没有进度回调，服务端按固定间隔轮询其就绪 / 错误状态。
 
 ## 4. 字段扩展
 
