@@ -6,10 +6,8 @@ github.com/andybalholm/brotli v1.0.6 h1:Yf9fFpf49Zrxb9NlQaluyE92/+X7UVHlhMNJN2sx
 github.com/andybalholm/brotli v1.0.6/go.mod h1:fO7iG3H7G2nSZ7m0zPUDn85XEX2GTukHGRSepvi9Eig=
 github.com/andybalholm/cascadia v1.3.3 h1:AG2YHrzJIm4BZ19iwJ/DAua6Btl3IwJX+VI4kktS1LM=
 github.com/andybalholm/cascadia v1.3.3/go.mod h1:xNd9bqTn98Ln4DwST8/nG+H0yuB8Hmgu1YHNnWw0GeA=
-github.com/cxykevin/alkaid0-command-runner v0.1.0 h1:I3V2SkGxHSPm71dqcIEyc09P2oerOuIiDI9vS84Vzhk=
-github.com/cxykevin/alkaid0-command-runner v0.1.0/go.mod h1:1i5HiGzKhftVxkUivI7wN26JD2SZNmvsoXtOXSjAKhI=
-github.com/cxykevin/alkaid0-command-runner v0.1.1-0.20261207134759-734d24c9769a h1:4xX4/2mQ1wwhbcuJ2ypCQRr1FUT1sbXyXlGdt/hPjhU=
-github.com/cxykevin/alkaid0-command-runner v0.1.1-0.20261207134759-734d24c9769a/go.mod h1:1i5HiGzKhftVxkUivI7wN26JD2SZNmvsoXtOXSjAKhI=
+github.com/cxykevin/alkaid0-command-runner v0.1.1 h1:/bf8v5teo4FL14DjZCBUlW7OHixVQ0Agv/4T2lMWo9g=
+github.com/cxykevin/alkaid0-command-runner v0.1.1/go.mod h1:1i5HiGzKhftVxkUivI7wN26JD2SZNmvsoXtOXSjAKhI=
 github.com/cxykevin/alkaid0-prompt-splitter v0.0.5 h1:2K+BEw3Eei3VQhjzIRxFfjnOPz+kWBynJuJpF/CbdjQ=
 github.com/cxykevin/alkaid0-prompt-splitter v0.0.5/go.mod h1:BY1f5IxrorB6ynj2GWXNVH9+g9LbPI50+AR8qEwb70A=
 github.com/cxykevin/alkaid0-search-engine v0.0.4 h1:8cQd/tapmCdEiVfs8G0FavFgoqPkgC2k3GQQoP/+/FE=
