@@ -143,26 +143,49 @@ func TestGitInitMarkerPath_UsesConfigDir(t *testing.T) {
 	tempDir := t.TempDir()
 	configPath := filepath.Join(tempDir, "config.json")
 
-	t.Setenv("ALKAID0_CONFIG_PATH", configPath)
-
-	markerPath, err := gitInitMarkerPath()
+	markerPath, err := gitInitMarkerPathFor(configPath)
 	if err != nil {
-		t.Fatalf("gitInitMarkerPath error: %v", err)
+		t.Fatalf("gitInitMarkerPathFor error: %v", err)
 	}
 	if markerPath != filepath.Join(tempDir, "git-inited.txt") {
 		t.Fatalf("unexpected marker path: %q", markerPath)
 	}
 }
 
-func TestEnsureGlobalGitIgnore_SkipsWhenMarkerExists(t *testing.T) {
+// 已初始化（marker 存在）时仍要幂等补齐新增的默认条目，只是不再改 git 全局配置。
+func TestEnsureGlobalGitIgnore_BackfillsMissingEntriesWhenMarkerExists(t *testing.T) {
 	tempDir := t.TempDir()
 	configPath := filepath.Join(tempDir, "config.json")
 	markerPath := filepath.Join(tempDir, "git-inited.txt")
+	xdgDir := filepath.Join(tempDir, "xdg")
+	ignorePath := filepath.Join(xdgDir, "git", "ignore")
 
+	if err := os.MkdirAll(filepath.Dir(ignorePath), 0755); err != nil {
+		t.Fatalf("mkdir xdg error: %v", err)
+	}
 	if err := os.WriteFile(markerPath, []byte(""), 0644); err != nil {
 		t.Fatalf("write marker error: %v", err)
 	}
+	// 模拟老版本已经写入的块（缺 *.alkmount）。
+	if err := os.WriteFile(ignorePath, []byte("# alkaid0\n.alkaid0/\n.alk_*\n"), 0644); err != nil {
+		t.Fatalf("write gitignore error: %v", err)
+	}
 
-	t.Setenv("ALKAID0_CONFIG_PATH", configPath)
-	ensureGlobalGitIgnore()
+	t.Setenv("XDG_CONFIG_HOME", xdgDir)
+	// 空 PATH 让 readGitConfigValue 找不到 git，走默认路径，避免污染真实全局配置。
+	t.Setenv("PATH", "")
+
+	ensureGlobalGitIgnoreFor(configPath)
+
+	data, err := os.ReadFile(ignorePath)
+	if err != nil {
+		t.Fatalf("read gitignore error: %v", err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "*.alkmount") {
+		t.Fatalf("expected *.alkmount to be backfilled, got: %q", content)
+	}
+	if got := strings.Count(content, ".alkaid0/"); got != 1 {
+		t.Fatalf("expected single .alkaid0/ entry, got %d: %q", got, content)
+	}
 }

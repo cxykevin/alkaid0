@@ -11,14 +11,21 @@ import (
 )
 
 func ensureGlobalGitIgnore() {
-	markerPath, err := gitInitMarkerPath()
+	ensureGlobalGitIgnoreFor(config.Path())
+}
+
+// ensureGlobalGitIgnoreFor 以给定配置文件路径定位初始化标记。
+// 单独抽出便于测试注入，避免依赖 config.Path() 的进程级缓存。
+func ensureGlobalGitIgnoreFor(configFile string) {
+	markerPath, err := gitInitMarkerPathFor(configFile)
 	if err != nil {
 		logger.Warn("resolve git init marker path failed: %v", err)
 		return
 	}
+	initialized := false
 	if markerPath != "" {
 		if _, err := os.Stat(markerPath); err == nil {
-			return
+			initialized = true
 		}
 	}
 
@@ -47,6 +54,12 @@ func ensureGlobalGitIgnore() {
 		return
 	}
 
+	// 已经初始化过（marker 存在）：上面的幂等补缺已把新增默认条目写进去，
+	// 不再重复设置 git 全局配置、也不重写 marker。
+	if initialized {
+		return
+	}
+
 	if !fromConfig {
 		// 修改用户全局 git 配置前明确记录，便于用户知晓并可手动还原
 		logger.Info("setting git --global core.excludesfile to %s (by alkaid0)", expanded)
@@ -65,11 +78,14 @@ func ensureGlobalGitIgnore() {
 }
 
 func gitInitMarkerPath() (string, error) {
-	configPath := config.Path()
-	if configPath == "" {
+	return gitInitMarkerPathFor(config.Path())
+}
+
+func gitInitMarkerPathFor(configFile string) (string, error) {
+	if configFile == "" {
 		return "", nil
 	}
-	expanded := configutil.ExpandPath(configPath)
+	expanded := configutil.ExpandPath(configFile)
 	if expanded == "" {
 		return "", nil
 	}
