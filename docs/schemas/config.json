@@ -1220,6 +1220,56 @@
                     "default": []
                 }
             }
+        },
+        "Cloud": {
+            "type": "object",
+            "description": "云 / 随行配置（进程级能力：不支持项目级 override，且需带 enable_companion 编译标签才会编入）",
+            "properties": {
+                "Companion": {
+                    "type": "object",
+                    "description": "随行：在进程内嵌 tailnet 节点（tslite），把 ACP HTTP 服务（/、/info、/gc、/debug/pprof、Server.Path）在应用内 7 层直接监听 tailnet 的 Server.Port；传输为明文 HTTP（由 WireGuard 加密），鉴权沿用 Server.Key。节点名默认 alk-<主机名>，客户端按 alk- 前缀探测。认证失败不重试，其它错误无限指数退避；登录链接写入配置文件同级的 ts_url.txt。",
+                    "properties": {
+                        "Enable": {
+                            "type": "boolean",
+                            "description": "是否启用随行（还需要 enable_companion 编译标签）",
+                            "default": false
+                        },
+                        "Hostname": {
+                            "type": "string",
+                            "description": "节点主机名；为空时使用 alk-<本机主机名>",
+                            "default": ""
+                        },
+                        "AuthKey": {
+                            "type": "string",
+                            "description": "tailnet 认证密钥；为空时随行不会启动",
+                            "default": ""
+                        },
+                        "ControlURL": {
+                            "type": "string",
+                            "description": "控制平面地址（自建 Headscale）；为空时使用 Tailscale 官方控制平面",
+                            "default": ""
+                        },
+                        "TrustedDomains": {
+                            "type": "array",
+                            "description": "控制平面域名白名单；非空时整体替换默认的 tailscale.com / tailscale.io",
+                            "items": {
+                                "type": "string"
+                            },
+                            "default": []
+                        },
+                        "LoginURL": {
+                            "type": "string",
+                            "description": "额外信任的登录主机（不改变 ControlURL）",
+                            "default": ""
+                        },
+                        "StateDir": {
+                            "type": "string",
+                            "description": "节点状态目录；为空时使用 <配置目录>/companion",
+                            "default": ""
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -41,9 +41,10 @@ func TestNotificationListReturnsSnapshot(t *testing.T) {
 	notificationTestState(t)
 
 	if err := notify.Default().Set(notify.Notification{
-		API:     "python.venv",
-		Status:  notify.StatusPending,
-		Message: "正在初始化 Python 虚拟环境…",
+		API:       "python.venv",
+		Status:    notify.StatusPending,
+		MessageID: "python.venv.initializing",
+		Message:   "Initializing the Python virtual environment…",
 	}); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
@@ -92,7 +93,7 @@ func TestNotificationBroadcastCapabilityFilter(t *testing.T) {
 
 	want := notify.Snapshot{
 		Revision:      7,
-		Notifications: []notify.Notification{{API: "python.venv", Status: notify.StatusError, Message: "failed"}},
+		Notifications: []notify.Notification{{API: "python.venv", Status: notify.StatusError, MessageID: "python.venv.failed", Message: "failed"}},
 	}
 	broadcastNotificationSnapshot(want)
 

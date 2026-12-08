@@ -35,6 +35,13 @@ const (
 	maxOverrideSize = 1 << 20
 )
 
+// nonOverridableTopLevel 列出不允许被项目级 override 覆盖的顶层配置键。
+//
+// 这些是"进程级能力"：网络暴露面（Cloud.Companion 会把本机 ACP 发布到 tailnet）、
+// 监听地址与密钥等。工作区来自任意仓库，一旦允许覆盖，克隆一个仓库就可能改变
+// 本机的网络行为。
+var nonOverridableTopLevel = []string{"Cloud"}
+
 // OverrideStatus 描述某个工作区 override 文件的应用状态。
 type OverrideStatus struct {
 	Path    string
@@ -227,6 +234,11 @@ func buildWorkspaceConfig(base *structs.Config, path string, sig overrideSignatu
 	if over == nil {
 		// 顶层 null：按空对象处理。
 		over = map[string]any{}
+	}
+	// 进程级能力不允许被工作区覆盖：随行会把本机 ACP 暴露到 tailnet，
+	// 若能由任意工作区的 override.json 打开，等于任意仓库都能改本机的网络暴露面。
+	for _, k := range nonOverridableTopLevel {
+		delete(over, k)
 	}
 	clone, err := cloneConfig(base)
 	if err != nil {

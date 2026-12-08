@@ -56,6 +56,9 @@ var AgentCapabilities = u.H{
 	// alk.cxykevin.top/notification（如 Python 环境初始化中/失败）。
 	// 客户端需在 initialize 中显式声明同名能力才会收到推送。
 	"alk.cxykevin.top/notification": u.H{},
+	// 随行（cloud/companion）状态查询：alk.cxykevin.top/companion/status。
+	// 纯请求-响应，无推送；通知走 alk.cxykevin.top/notification。
+	"alk.cxykevin.top/companion": u.H{},
 }
 
 // AgentInfo 服务端信息常量

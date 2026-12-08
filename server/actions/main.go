@@ -32,6 +32,10 @@ func InitFuncs(srv *jsonrpc.Server) {
 		// 进程级自身状态通知（Python 环境初始化中/失败等）。
 		// 推送方法与能力标记同名，见 docs/acp/extension.md。
 		jsonrpc.Set(srv, "alk.cxykevin.top/notification/list", NotificationList)
+
+		// 随行（cloud/companion）状态：是否编入 / 是否启用 / 是否在监听 /
+		// 节点名 / tailnet 地址 / 完整地址 / 登录链接。纯请求-响应。
+		jsonrpc.Set(srv, "alk.cxykevin.top/companion/status", CompanionStatus)
 	}
 
 	{ // 会话

@@ -46,7 +46,7 @@ irm https://alk.cxykevin.top/i.ps1 | iex
 
 上面的脚本下发的是预编译产物，**不需要**本地 Go 环境；改代码或自行打包时才需要：
 
-- **Go 1.27.3 或更高**（与 `go.mod`、CI 保持一致）
+- **Go 1.27.4 或更高**（与 `go.mod`、CI 保持一致）
 - 依赖全部为纯 Go，`CGO_ENABLED=0` 可静态构建
 
 ```bash
@@ -396,6 +396,52 @@ C:\ProgramData\alkaid0\config.json
     }
 }
 ```
+
+### 云 / 随行（Cloud / Companion）
+
+随行会在进程内嵌一个 tailnet 节点（[tslite](https://github.com/cxykevin/tslite)），把本机 ACP HTTP 服务在**应用内 7 层**直接挂到 tailnet 的 `Server.Port`（默认 7433）上。端点集合与本地监听完全一致：`/`、`/info`、`/gc`、`/debug/pprof` 与 `Server.Path`，鉴权仍是 `Server.Key`。tailnet 内任意设备都可用 `http://<节点名>:7433<Path>?key=<Server.Key>` 连接；传输本身由 WireGuard 加密（明文 HTTP，不需要额外证书）。
+
+- **必须带 `enable_companion` 编译标签**才会编入：默认构建不含随行（配置里启用只会收到一条「未编入」通知）。官方发行版由 CI 带标签构建。
+- `Server.Key` 为空时**不启动**——否则等于把可执行命令的 RPC 裸奔在 tailnet 里。
+- 节点名默认 `alk-<主机名>`；客户端按 `alk-` 前缀探测随行节点。
+
+```bash
+CGO_ENABLED=0 go build -trimpath -tags enable_companion -ldflags="-s -w" -o alkaid0 .
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `Enable` | `false` | 是否启用随行（还需编译标签） |
+| `Hostname` | `""` | 节点名；空则 `alk-<主机名>` |
+| `AuthKey` | `""` | tailnet 认证密钥（空则不启动） |
+| `ControlURL` | `""` | 控制平面地址（自建 Headscale）；空则官方控制平面 |
+| `TrustedDomains` | `[]` | 控制平面域名白名单；**非空即整体替换**默认的 `tailscale.com` / `tailscale.io` |
+| `LoginURL` | `""` | 额外信任的登录主机（只影响登录跳转白名单，不改变 `ControlURL`） |
+| `StateDir` | `""` | 节点状态目录；空则 `<配置目录>/companion` |
+
+```json
+{
+    "Cloud": {
+        "Companion": {
+            "Enable": true,
+            "Hostname": "alk-myhost",
+            "AuthKey": "tskey-auth-...",
+            "ControlURL": "https://headscale.example.com",
+            "TrustedDomains": ["example.com"],
+            "LoginURL": "https://login.example.com",
+            "StateDir": ""
+        }
+    }
+}
+```
+
+行为要点：
+
+- 需要交互登录时，登录链接写入**配置文件同级**的 `ts_url.txt`（同时写进程级通知与日志），用户读该文件即可完成认证。
+- 认证类失败**不重试**（等配置变更）；其它错误按指数退避**无限重试**（1s 起翻倍，无上限）。
+- 配置热重载（`/reload`、`alk.cxykevin.top/config/set`）立即按新配置重建节点；配置未变时不重建连接。
+- 状态查询：`alk.cxykevin.top/companion/status`（能力标记 `alk.cxykevin.top/companion`），返回是否编入 / 启用 / 正在监听、节点名、tailnet 域名与地址、可直接使用的完整地址（含 key）、登录链接与最近错误。
+- 项目级配置覆盖（`.alkaid0/override.json`）**不能**修改 `Cloud`：网络暴露面属于进程级能力。
 
 ### 远程配置 RPC
 

@@ -2,6 +2,7 @@
 package client
 
 import (
+	"github.com/cxykevin/alkaid0/cloud/companion"
 	"github.com/cxykevin/alkaid0/server/actions"
 	"github.com/cxykevin/alkaid0/server/client/jsonrpc"
 	"github.com/cxykevin/alkaid0/server/client/jsonrpc/connect"
@@ -25,6 +26,11 @@ func Start() {
 	actions.SetConnectionCloser(connect.CloseConnections)
 
 	srv.StartWs()
+	// 随行（cloud/companion）：把同一份 ACP HTTP 处理器挂到内嵌 tailnet 节点上，
+	// 应用内 7 层复用（不经过本地回环）。未带 enable_companion 标签时是空实现。
+	if handler := connect.Handler(); handler != nil {
+		companion.Start(handler)
+	}
 	srv.Start()
 
 	// 当 stdio 服务被禁用或 stdin 在服务环境下关闭后，

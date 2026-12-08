@@ -6,6 +6,10 @@
 // api 渲染各自的状态界面。
 //
 // 通知是进程级、内存态数据：不落库，服务进程重启后由各生产者重新上报。
+//
+// 文案约定：Title / Message / Detail 一律使用英文（作为客户端没有对应本地化
+// 词条时的兜底文本）；同时必须给出稳定的 MessageID（<api>.<event>），客户端
+// 据此换成自己的语言。需要插值的信息放进 Args，英文兜底文本里保留同样的信息。
 package notify
 
 import (
@@ -46,11 +50,21 @@ type Notification struct {
 	API string `json:"api"`
 	// Status 当前状态。
 	Status Status `json:"status"`
-	// Title 简短标题（可选）。
+	// MessageID 稳定的消息标识（必填），客户端据此做 i18n。
+	//
+	// 约定的命名：<api>.<event>，例如 python.venv.failed、companion.auth_required。
+	// 客户端按该 id 查自己的本地化文案（标题 + 说明），查不到时回退到
+	// Title/Message 的英文兜底文本。同一个 id 的语义不得随版本改变；
+	// 文案调整请改 Args 或新增 id。
+	MessageID string `json:"messageId"`
+	// Args 文案插值参数（可选），如 {"hostname": "alk-myhost"}。
+	// 客户端做本地化时用它替换占位符；英文兜底文本已包含同样的信息。
+	Args map[string]string `json:"args,omitempty"`
+	// Title 简短标题（英文，可选）。
 	Title string `json:"title,omitempty"`
-	// Message 面向用户的一句话说明。
+	// Message 面向用户的一句话说明（英文，兜底文案）。
 	Message string `json:"message"`
-	// Detail 补充细节（如错误原因，可选）。
+	// Detail 补充细节（英文，如错误原因，可选）。
 	Detail string `json:"detail,omitempty"`
 	// CreatedAt 首次出现时间（RFC 3339）。
 	CreatedAt time.Time `json:"createdAt"`
@@ -102,6 +116,16 @@ func (s *Store) Set(n Notification) error {
 	}
 	if !n.Status.valid() {
 		return fmt.Errorf("notify: invalid status %q", n.Status)
+	}
+	// 文案必须是英文兜底 + 稳定 messageId：客户端按 id 本地化，缺词条时
+	// 直接展示英文，避免出现空文案。
+	n.MessageID = strings.TrimSpace(n.MessageID)
+	if n.MessageID == "" {
+		return errors.New("notify: empty messageId")
+	}
+	n.Message = strings.TrimSpace(n.Message)
+	if n.Message == "" {
+		return errors.New("notify: empty message")
 	}
 
 	now := time.Now()

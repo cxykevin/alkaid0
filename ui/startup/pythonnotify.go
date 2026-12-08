@@ -9,8 +9,12 @@ import (
 const (
 	// pythonNotifyAPI Python 虚拟环境初始化的通知标识。
 	pythonNotifyAPI = "python.venv"
-	// pythonNotifyTitle 通知标题。
-	pythonNotifyTitle = "Python 环境"
+	// pythonNotifyTitle 通知标题（英文兜底；客户端按 messageId 本地化）。
+	pythonNotifyTitle = "Python environment"
+	// pythonNotifyInitID 初始化中的消息 id。
+	pythonNotifyInitID = "python.venv.initializing"
+	// pythonNotifyFailedID 初始化失败的消息 id。
+	pythonNotifyFailedID = "python.venv.failed"
 	// pythonInitPollInterval 轮询 pythonenv 状态的间隔。
 	// 外部依赖没有进度回调，只能按 IsReady/InitError 轮询；500ms 足够及时
 	// 且开销可忽略。
@@ -23,10 +27,11 @@ func markPythonInitStarted(store *notify.Store) {
 		return
 	}
 	_ = store.Set(notify.Notification{
-		API:     pythonNotifyAPI,
-		Status:  notify.StatusPending,
-		Title:   pythonNotifyTitle,
-		Message: "正在初始化 Python 虚拟环境…",
+		API:       pythonNotifyAPI,
+		Status:    notify.StatusPending,
+		MessageID: pythonNotifyInitID,
+		Title:     pythonNotifyTitle,
+		Message:   "Initializing the Python virtual environment…",
 	})
 }
 
@@ -46,11 +51,12 @@ func watchPythonInit(store *notify.Store, isReady func() bool, initErr func() er
 	for range ticker.C {
 		if err := initErr(); err != nil {
 			_ = store.Set(notify.Notification{
-				API:     pythonNotifyAPI,
-				Status:  notify.StatusError,
-				Title:   pythonNotifyTitle,
-				Message: "Python 环境初始化失败",
-				Detail:  err.Error(),
+				API:       pythonNotifyAPI,
+				Status:    notify.StatusError,
+				MessageID: pythonNotifyFailedID,
+				Title:     pythonNotifyTitle,
+				Message:   "Python environment initialization failed",
+				Detail:    err.Error(),
 			})
 			return
 		}

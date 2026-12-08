@@ -19,4 +19,6 @@ type Config struct {
 	Python PythonConfig
 	// Hooks 事件钩子：在会话的关键时刻执行外部命令（阻塞等待命令退出）
 	Hooks HooksConfig
+	// Cloud 云 / 随行配置（进程级能力，不支持项目级覆盖）
+	Cloud CloudConfig
 }

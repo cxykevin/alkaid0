@@ -55,7 +55,8 @@ alkaid0 对于客户端并 **不强制** 要求客户端初始化，这与 [ACP 
   "alk.cxykevin.top/goal": {},
   "alk.cxykevin.top/background": {},
   "alk.cxykevin.top/role": {},
-  "alk.cxykevin.top/notification": {}
+  "alk.cxykevin.top/notification": {},
+  "alk.cxykevin.top/companion": {}
 }
 ```
 
@@ -68,6 +69,8 @@ alkaid0 对于客户端并 **不强制** 要求客户端初始化，这与 [ACP 
 `alk.cxykevin.top/role` 表示服务端支持会话级 role（agent tag）：`session/new` 的 `alk.cxykevin.top/session/role` 参数、`configOptions` 中 `configId: "role"`、`session/set_config_option` 的 role 分支、私有方法 `.../session/role/get` / `.../session/role/set`（见 §3.13/§4.2），以及 `session/list` 每项返回的 `role` 字段。纯请求-响应 + `config_option_update` 广播，不要求客户端额外声明。
 
 `alk.cxykevin.top/notification` 表示服务端支持**进程级自身状态通知**：Python 虚拟环境初始化中/失败这类与具体会话无关的服务端状态，通过 `.../notification/list` 拉取、通过 `alk.cxykevin.top/notification` 推送（见 §3.14）。**客户端必须在自己的 `initialize` 请求 `capabilities` 顶层显式声明同名键**（值为 `{}` 或 `true`）才会收到推送；未声明的客户端仍可主动调用 `.../notification/list` 轮询。
+
+`alk.cxykevin.top/companion` 表示服务端支持**随行（cloud/companion）状态查询**：私有方法 `alk.cxykevin.top/companion/status` 返回节点是否编入 / 启用 / 正在监听、节点名、tailnet 地址、可直接使用的完整地址（含 key）、登录链接与最近错误（见 §3.15）。纯请求-响应，不要求客户端声明能力；随行的状态变化通过 `alk.cxykevin.top/notification`（§3.14）上报。
 
 其中 `alk.cxykevin.top/alkaid0/v0.4`、`alk.cxykevin.top/alkaid0/v0.5`、`alk.cxykevin.top/alkaid0/v0.6` 与 `alk.cxykevin.top/alkaid0/v0.7` 为 alkaid0 扩展协议版本能力标记。v0.7 包含 prompt 的图片内容块与 `@image/{id}` 图片库（`session/prompt` 的 image 块、`read` / `fs/read` 取图、`user_message` 缩略图，见 §4.3）；v0.6 包含已结束终端会话内容查询（`alk.cxykevin.top/session/terminal/history`）、`tool_call_update` 顶层的 `alk.cxykevin.top/terminal_id`（终端 ID 与 run id 统一为 `@temp/run/<n>`，终端内容持久化于该路径，见 §5.4）；v0.5 包含 dynworkflow stdout 握手、workflow stdio 控制、workflow 状态持久化、workflow/update_xxx 实时广播与 workflow 快照通知。**v0.5 不提供 workflow 列表方法**——workflow 的枚举统一走 `alk.cxykevin.top/session/terminal/list`（活动）与 `.../terminal/history`（已结束）的 `workflow` 标记（见 §3.1/§3.2）。v0.4 能力保持兼容。
 
@@ -881,8 +884,9 @@ role 的取值是 `config.Agent.Agents` 或内置代理里的 tag 名（即 `<ag
       {
         "api": "python.venv",
         "status": "error",
-        "title": "Python 环境",
-        "message": "Python 环境初始化失败",
+        "messageId": "python.venv.failed",
+        "title": "Python environment",
+        "message": "Python environment initialization failed",
         "detail": "pip install failed: connection reset",
         "createdAt": "2026-12-07T21:00:00Z",
         "updatedAt": "2026-12-07T21:00:12Z"
@@ -899,11 +903,13 @@ role 的取值是 `config.Agent.Agents` 或内置代理里的 tag 名（即 `<ag
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `api` | ***string*** | 稳定标识，前端按它区分展示（当前内置 `python.venv`）。 |
+| `api` | ***string*** | 稳定标识，前端按它区分展示（当前内置 `python.venv`、`companion`）。 |
 | `status` | ***string*** | `pending`（进行中）/ `warning`（降级）/ `error`（失败）。没有 `success`：成功的语义就是该通知被移除。 |
-| `title` | ***string?*** | 简短标题。 |
-| `message` | ***string*** | 面向用户的一句话说明。 |
-| `detail` | ***string?*** | 补充细节（如错误原因）。 |
+| `messageId` | ***string*** | 稳定的消息标识（`<api>.<event>`，如 `python.venv.failed`、`companion.auth_required`）。客户端据此查自己的本地化文案；同一 id 的语义不随版本改变。**所有通知必填。** |
+| `args` | ***object?*** | 文案插值参数（`string` → `string`），如 `{"hostname": "alk-myhost", "file": "ts_url.txt"}`。客户端本地化时用它替换占位符。 |
+| `title` | ***string?*** | 简短标题（**英文**兜底文本）。 |
+| `message` | ***string*** | 面向用户的一句话说明（**英文**兜底文本）。 |
+| `detail` | ***string?*** | 补充细节（**英文**，如错误原因）。 |
 | `createdAt` | ***string*** | 首次出现时间（RFC 3339）。 |
 | `updatedAt` | ***string*** | 最近更新时间（RFC 3339）。 |
 
@@ -911,7 +917,52 @@ role 的取值是 `config.Agent.Agents` 或内置代理里的 tag 名（即 `<ag
 
 请求参数为空对象（或省略）。响应与推送的 `params` 同构（`{ revision, notifications }`）。纯请求-响应，**不要求**连接声明能力；晚建连、未声明能力的客户端可用它主动轮询，行为等价于推送的最后一条快照。
 
-> 当前生产者：`python.venv` —— 服务端启动时立即上报 `pending`（“正在初始化 Python 虚拟环境…”），初始化成功后**立即移除**（无消息），失败则保留 `error` 并附 `detail`。外部 `pythonenv` 依赖没有进度回调，服务端按固定间隔轮询其就绪 / 错误状态。
+> 当前生产者与消息 id：
+>
+> | `api` | `messageId` | 含义 |
+> |---|---|---|
+> | `python.venv` | `python.venv.initializing` / `python.venv.failed` | 服务端启动时立即上报 `pending`（"Initializing the Python virtual environment…"）；初始化成功后**立即移除**（无消息），失败则保留 `error` 并附 `detail`。外部 `pythonenv` 依赖没有进度回调，服务端按固定间隔轮询。 |
+> | `companion` | `companion.not_compiled` / `companion.server_key_missing` / `companion.auth_required` / `companion.auth_failed` / `companion.retrying` | 随行（§3.15）的状态：未编入、`Server.Key` 为空、等待登录、认证失败、连接重试中。`companion.auth_required` 的 `args` 含 `loginURL` 与 `file`（登录链接同时写入配置文件同级的 `ts_url.txt`）；`companion.retrying` 的 `args` 含 `backoff`。 |
+
+#### 消息 id 与本地化
+
+- 所有通知的 `title` / `message` / `detail` 一律是**英文兜底文案**；客户端应按 `messageId` 查自己的本地化词条，查不到时直接展示英文原文。
+- 词条需要插值时用 `args`（`string` → `string`），例如 `{"hostname": "alk-myhost"}`、`{"backoff": "8s"}`。
+- `messageId` 的语义不随版本改变；文案调整请新增 id 或改 `args`，不要改变既有 id 的含义。
+
+### 3.15. 随行状态 `alk.cxykevin.top/companion/status`
+
+查询本机「随行」（cloud/companion）的运行状态。随行会把 ACP HTTP 服务（`/`、`/info`、`/gc`、`/debug/pprof`、`Server.Path`）在应用内 7 层直接监听 tailnet 的 `Server.Port`，客户端可在任意网络下直连（见 README「云 / 随行」）。能力标记 `alk.cxykevin.top/companion`（见 §1.1）。
+
+请求参数为空对象（或省略）。纯请求-响应，不要求会话绑定，也不要求连接声明能力。
+
+```json
+{
+  "compiled": true,
+  "enabled": true,
+  "running": true,
+  "hostname": "alk-myhost",
+  "dnsName": "alk-myhost.tailnet.ts.net",
+  "tailnetIPs": ["100.64.0.5"],
+  "url": "http://alk-myhost.tailnet.ts.net:7433/acp?key=<key>",
+  "loginURL": "",
+  "error": ""
+}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `compiled` | ***boolean*** | 当前二进制是否编入随行（需要 `enable_companion` 编译标签）。 |
+| `enabled` | ***boolean*** | 配置 `Cloud.Companion.Enable`。 |
+| `running` | ***boolean*** | 节点是否已连上 tailnet 并在监听。 |
+| `hostname` | ***string?*** | 节点主机名，默认 `alk-<主机名>`；客户端按 `alk-` 前缀探测随行节点。 |
+| `dnsName` | ***string?*** | tailnet DNS 名（需开启 MagicDNS；未开启时为空，地址退化到 `tailnetIPs`）。 |
+| `tailnetIPs` | ***string[]?*** | 节点 tailnet 地址（IPv4 在前）。 |
+| `url` | ***string?*** | 客户端可直接使用的完整地址（含 `key`）。 |
+| `loginURL` | ***string?*** | 需要交互登录时的登录链接；同时写入配置文件同级的 `ts_url.txt`。 |
+| `error` | ***string?*** | 最近一次失败原因（认证类失败不重试，其它错误按指数退避无限重试）。 |
+
+> 状态变化通过 `alk.cxykevin.top/notification`（§3.14）上报，`api` 为 `companion`，`messageId` 见 §3.14 的表。
 
 ## 4. 字段扩展
 

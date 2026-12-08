@@ -48,6 +48,22 @@ var wsUpgrader = websocket.Upgrader{
 // wsHTTPServer 全局 HTTP 服务器引用，用于优雅关闭
 var wsHTTPServer *http.Server
 
+// wsHandler 保存 StartWs 构建的 ACP HTTP 处理器（显式 mux）。
+// 随行（cloud/companion）会把它挂到 tailnet listener 上复用同一套路由与鉴权。
+var wsHandler atomic.Value // http.Handler
+
+// Handler 返回 ACP HTTP 处理器（含 /、/info、/gc、/debug/pprof 与 Server.Path）。
+// StartWs 之前调用返回 nil。
+//
+// 随行在应用内 7 层直接 http.Serve 这个处理器，因此 tailnet 上的端点集合与
+// 本地监听完全一致，且不需要经过 127.0.0.1 反向代理。
+func Handler() http.Handler {
+	if h, ok := wsHandler.Load().(http.Handler); ok {
+		return h
+	}
+	return nil
+}
+
 // closeConns 强制关闭本进程内的 WebSocket 连接（由 StartWs 注册）。
 // 连接被关闭后读循环退出，走正常的 defer 清理（closeConn → 解绑会话）。
 var closeConns = func([]uint64) {}
@@ -387,6 +403,11 @@ func StartWs(handler func(string, func(string) error, uint64) (returnString stri
 	openai.NewHandler().Register(mux)
 
 	// 启动 HTTP 服务器（支持优雅关闭）
+	// 把同一份处理器暴露给随行（cloud/companion）：随行的 tailnet listener
+	// 直接 http.Serve 它，实现应用内 7 层复用，不经过 127.0.0.1 反向代理。
+	// 必须在所有路由注册完成之后再存。
+	wsHandler.Store(mux)
+
 	wsHTTPServer = &http.Server{Addr: addr, Handler: mux}
 	loggerWs.Info("webSocket service started in ws://%s%s", addr, path)
 	fmt.Fprintf(os.Stderr, "WebSocket service started in ws://%s%s\n", addr, path)
