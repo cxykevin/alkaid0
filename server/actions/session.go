@@ -2070,6 +2070,25 @@ func SessionGetEffort(req SessionGetEffortRequest, call func(string, any, *strin
 	return SessionGetEffortResponse{Effort: effort}, nil
 }
 
+// hasRunningWorkflowJob 判断会话是否有仍在运行的 workflow 任务。
+//
+// 查看 workflow 信息（workflow/status、terminal list/status/history、read @temp/run/<n>）
+// 返回的快照/日志可能较大；客户端一旦因单帧读上限断开连接，延迟释放定时器就会触发。
+// 释放会 stopWorkflowQueue + closeDB，把仍在运行的 workflow 的事件队列停掉，后续事件
+// 不再落库/广播，表现为「查看 workflow 信息时整个 workflow 意外停止」。因此只要有
+// 运行中的 workflow，释放必须重新调度，等重连或工作流结束后再按常规回收。
+func hasRunningWorkflowJob(obj *sessionObj) bool {
+	if obj == nil || obj.session == nil {
+		return false
+	}
+	for _, job := range runTool.Default.ListActive(obj.session.Root, obj.id) {
+		if job != nil && job.BackgroundKind == "workflow" && job.Status() == runTool.JobRunning {
+			return true
+		}
+	}
+	return false
+}
+
 // scheduleSessionRelease 启动会话的延迟释放定时器
 // 连接断开后根据配置的超时时间启动定时器，超时后若仍无连接则释放会话资源
 // 当 background 开启时，仅在 loop 空闲或等待审批时才释放，活跃处理中会重新调度
@@ -2109,6 +2128,16 @@ func scheduleSessionRelease(sessionID string) {
 			return // 已被其他路径处理（如 SessionDelete）
 		}
 		obj2.releaseTimer = nil
+
+		// 运行中的 workflow 不能因连接断开（查看大快照响应后客户端可能被单帧读上限断开）
+		// 而被释放：释放会停止 workflow 事件队列，事件不再落库/广播，工作流表现为意外停止。
+		// 有运行中的 workflow 时重新调度，等重连或工作流结束后再按常规回收。
+		if hasRunningWorkflowJob(obj2) {
+			logger.Debug("session %s hold release (workflow running), reschedule", sessionID)
+			obj2.releaseTimer = time.AfterFunc(time.Duration(timeout)*time.Second, releaseFunc)
+			sessLock.Unlock()
+			return
+		}
 
 		// 后台模式或 cron 触发的回合仍在进行时，重新调度，不释放：
 		//   - background：活跃处理中保持运行（/background on 的既有语义）；
