@@ -988,6 +988,18 @@ func ExecuteToolCalls(session *storageStructs.Chats, toolCallingJSON string) (ok
 		return true, err
 	}
 
+	// 执行前把每个工具调用的最终展示内容作为 pending 状态广播出去。
+	// 背景：流式阶段的状态包按 100ms 限流，最后一个预览可能被跳过；SendRequest 进入
+	// WaitApprove 前还会 ClearToolCalling 清掉它。自动审批直接执行时，客户端在最后一个
+	// 工具调用开始执行前收不到它的状态包，只能等执行完凭空出现 completed。
+	// 这里用 peek（不消费最终条目）先补一条 status=pending 的状态包，执行完成后
+	// TakeFinalToolCallingWithIDs 仍能照常广播 completed。
+	if pendingCtx, pendingTyp, _, _ := session.SnapshotFinalToolCallingWithIDs(); len(pendingCtx) != 0 {
+		for id, val := range pendingCtx {
+			session.PushToolCallPending(id, pendingTyp[id], val)
+		}
+	}
+
 	solver := response.NewSolver(session.DB, session)
 	var calls []struct {
 		Name       string          `json:"name"`

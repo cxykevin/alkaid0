@@ -1074,6 +1074,30 @@ func loadSession(cwd string, id *uint32, knowID bool, hidden ...bool) (*structs.
 				logger.Warn("failed to broadcast tool progress: %v", err)
 			}
 		})
+		// 工具即将执行前的状态包（ExecuteToolCalls 在 OnHook 写好完整展示内容后、真正执行前
+		// 调用）：广播 tool_call_update(status=pending)。流式预览按 100ms 限流、且进 WaitApprove
+		// 前会被 ClearToolCalling 清空，自动审批直接执行时客户端可能收不到最后一个工具调用的
+		// 状态包；这里补一条 pending，执行结束后最终状态会再覆盖为 completed/cancelled。
+		sess.SetToolCallPendingFn(func(toolCallID, toolName string, content any) {
+			toolID := ""
+			if stx := strings.SplitN(toolCallID, "_", 4); len(stx) == 4 {
+				toolID = stx[3]
+			}
+			title := fmt.Sprintf("[Call %s]%s", toolName, toolID)
+			if err := broadcastSessionUpdate(sessID, SessionUpdate{
+				SessionID: sessID,
+				Update: SessionUpdateUpdate{
+					SessionUpdate: "tool_call_update",
+					ToolCallID:    toolCallID,
+					Kind:          u.Default(ToolNameToTypeMap, toolName, "other"),
+					Status:        "pending",
+					Title:         title,
+					Content:       content,
+				},
+			}, 0); err != nil {
+				logger.Warn("failed to broadcast tool pending: %v", err)
+			}
+		})
 		sess.SetPlanPushFn(func(entries []structs.PlanEntry) {
 			err := broadcastSessionUpdate(sessID, SessionUpdate{
 				SessionID: sessID,

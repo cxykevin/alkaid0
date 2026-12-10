@@ -483,6 +483,22 @@ func handleNativeToolCallStream(w http.ResponseWriter, req ChatCompletionRequest
 		chunks = []streamChunk{
 			{delta: Message{Role: "assistant", Content: fmt.Sprintf("This is a mock response from model %s. Tool executed.", req.Model)}, finish: "stop"},
 		}
+	} else if strings.Contains(req.Model, "toolcall-multi") {
+		// 两个并行工具调用（index 0/1），参数各分片给出：用于验证"最后一个工具调用"
+		// 在执行前也能收到 pending 状态包（index 1 的流式预览同样可能被限流丢弃）。
+		chunks = []streamChunk{
+			{delta: Message{Role: "assistant", ToolCalls: []StreamToolCall{
+				{Index: 0, ID: "call_mock_1", Type: "function", Function: &StreamToolCallFunction{Name: "edit"}},
+				{Index: 1, ID: "call_mock_2", Type: "function", Function: &StreamToolCallFunction{Name: "edit"}},
+			}}, finish: ""},
+			{delta: Message{ToolCalls: []StreamToolCall{{Index: 0, Function: &StreamToolCallFunction{Arguments: `{"path": "a.txt"`}}}}, finish: ""},
+			{delta: Message{ToolCalls: []StreamToolCall{{Index: 0, Function: &StreamToolCallFunction{Arguments: `, "target": "x"`}}}}, finish: ""},
+			{delta: Message{ToolCalls: []StreamToolCall{{Index: 0, Function: &StreamToolCallFunction{Arguments: `, "text": "hello"}`}}}}, finish: ""},
+			{delta: Message{ToolCalls: []StreamToolCall{{Index: 1, Function: &StreamToolCallFunction{Arguments: `{"path": "b.txt"`}}}}, finish: ""},
+			{delta: Message{ToolCalls: []StreamToolCall{{Index: 1, Function: &StreamToolCallFunction{Arguments: `, "target": "y"`}}}}, finish: ""},
+			{delta: Message{ToolCalls: []StreamToolCall{{Index: 1, Function: &StreamToolCallFunction{Arguments: `, "text": "world"}`}}}}, finish: ""},
+			{delta: Message{}, finish: "tool_calls"},
+		}
 	} else {
 		chunks = []streamChunk{
 			{delta: Message{Role: "assistant", ToolCalls: []StreamToolCall{{Index: 0, ID: "call_mock_1", Type: "function", Function: &StreamToolCallFunction{Name: "edit"}}}}, finish: ""},

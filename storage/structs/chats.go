@@ -131,6 +131,11 @@ type Chats struct {
 	// ToolProgressFn 工具执行进度回调（file 复制等长任务），由 server 层注册为
 	// tool_call_update(status=in_progress) 广播；未注册时进度汇报为空操作。
 	ToolProgressFn func(toolCallID, toolName, content string) `gorm:"-" json:"-"`
+	// ToolCallPendingFn 工具即将执行前的状态回调（server 层注册为
+	// tool_call_update(status=pending) 广播）。ExecuteToolCalls 在 OnHook 写好完整
+	// 展示内容后、真正执行前调用，保证最后一个工具调用的状态包也先于执行发出；
+	// 未注册时为空操作。
+	ToolCallPendingFn func(toolCallID, toolName string, content any) `gorm:"-" json:"-"`
 	// WorkflowStopFn workflow 终端结束回调（runID、终态、最终结果），用于终态落库。
 	WorkflowStopFn func(runID string, status string, result any) `gorm:"-" json:"-"`
 }
@@ -481,6 +486,32 @@ func (c *Chats) PushToolProgress(toolCallID, toolName, content string) {
 	}
 }
 
+// SetToolCallPendingFn 注册"工具即将执行"的状态回调（server 层在 loadSession 时注册）。
+// ExecuteToolCalls 在 OnHook 写入完整展示内容后、真正执行前调用，广播为
+// tool_call_update(status=pending)，保证最后一个工具调用也有先于执行的状态包。
+func (c *Chats) SetToolCallPendingFn(fn func(toolCallID, toolName string, content any)) {
+	if c == nil {
+		return
+	}
+	c.planPushMu.Lock()
+	defer c.planPushMu.Unlock()
+	c.ToolCallPendingFn = fn
+}
+
+// PushToolCallPending 广播单个工具调用的"即将执行"状态（回调未注册时为空操作）。
+// content 是规范化后的展示内容（calling_info 参数），toolName 供 server 层映射 ACP kind。
+func (c *Chats) PushToolCallPending(toolCallID, toolName string, content any) {
+	if c == nil || toolCallID == "" || content == nil {
+		return
+	}
+	c.planPushMu.RLock()
+	fn := c.ToolCallPendingFn
+	c.planPushMu.RUnlock()
+	if fn != nil {
+		fn(toolCallID, toolName, content)
+	}
+}
+
 // SetWorkflowStopFn 注册 workflow 终端结束回调。
 func (c *Chats) SetWorkflowStopFn(fn func(runID string, status string, result any)) {
 	if c == nil {
@@ -806,6 +837,32 @@ func (c *Chats) TakeFinalToolCallingWithIDs() (map[string]any, map[string]string
 			delete(c.ToolCallingRunID, id)
 			delete(c.ToolCallingTerminalID, id)
 		}
+	}
+	return ctx, typ, runIDs, terminalIDs
+}
+
+// SnapshotFinalToolCallingWithIDs 拷贝所有最终状态（非流式标记）条目及其 run/terminal ID，
+// 但**不删除**。供 ExecuteToolCalls 在真正执行前广播 tool_call_update(status=pending)：
+// 用 peek 而非 Take，后续执行完成时 TakeFinalToolCallingWithIDs 仍能取到这些条目广播
+// completed（也避免工具被拒绝/跳过时留下永远 pending 的条目）。
+func (c *Chats) SnapshotFinalToolCallingWithIDs() (map[string]any, map[string]string, map[string]string, map[string]string) {
+	if c == nil {
+		return nil, nil, nil, nil
+	}
+	c.toolCtxMu.RLock()
+	defer c.toolCtxMu.RUnlock()
+	ctx := make(map[string]any)
+	typ := make(map[string]string)
+	runIDs := make(map[string]string)
+	terminalIDs := make(map[string]string)
+	for id := range c.ToolCallingContext {
+		if c.ToolCallingStreaming[id] {
+			continue
+		}
+		ctx[id] = c.ToolCallingContext[id]
+		typ[id] = c.ToolCallingType[id]
+		runIDs[id] = c.ToolCallingRunID[id]
+		terminalIDs[id] = c.ToolCallingTerminalID[id]
 	}
 	return ctx, typ, runIDs, terminalIDs
 }
