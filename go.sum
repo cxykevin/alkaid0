@@ -22,6 +22,8 @@ github.com/cxykevin/feederback v0.0.0-20260804093139-1b929c4bcce5 h1:DMS0bshNkaP
 github.com/cxykevin/feederback v0.0.0-20260804093139-1b929c4bcce5/go.mod h1:7cWAW5ApKDnpC4Lyd/q11mp7+8vVqAndmGluUhW4FIM=
 github.com/cxykevin/tslite v0.0.1 h1:asYdQ9z5eCZV9Y43reZGek4bKAFd06vPTa9imx1KFl4=
 github.com/cxykevin/tslite v0.0.1/go.mod h1:74IX8HWF5S1i2/1bbBwE9ZuCXylumGztvFEzjco5Nrc=
+github.com/cxykevin/tslite v0.0.2 h1:8juJDPl9XaaV/Pl6FD+wVGDa1Xf4CcJ/xFcJiFh9PEw=
+github.com/cxykevin/tslite v0.0.2/go.mod h1:osvKL9+Etg0UePO5eoIxe8l4J4S49Tk8Y9Wvqiz+ock=
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc h1:U9qPSI2PIWSS1VwoXQT9A3Wy9MM3WgvqSxFWenqJduM=
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/dblohm7/wingoes v0.0.0-20260526185140-fb298caac7ca h1:h1Awca4lQOspNR/2eeo04Ricn5NixDX9mb17WSAgLhQ=
@@ -102,12 +104,15 @@ github.com/shirou/gopsutil/v4 v4.26.6 h1:Mzr/npDtQC/xpeEuQKHZt8Zo9CmPvhTj8nkR8w5
 github.com/shirou/gopsutil/v4 v4.26.6/go.mod h1:LZ6ewCSkBqUpvSOf+LsTGnRinC6iaNUNMGBtDkJBaLQ=
 github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu7U=
 github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
+github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/tailscale/certstore v0.1.1-0.20260409135935-3638fb84b77d h1:JcGKBZAL7ePLwOhUdN8qGQZlP5GueEiIZwY7R62pejE=
 github.com/tailscale/certstore v0.1.1-0.20260409135935-3638fb84b77d/go.mod h1:XrBNfAFN+pwoWuksbFS9Ccxnopa15zJGgXRFN90l3K4=
 github.com/tailscale/go-winio v0.0.0-20231025203758-c4f33415bf55 h1:Gzfnfk2TWrk8Jj4P4c1a3CtQyMaTVCznlkLZI++hok4=
 github.com/tailscale/go-winio v0.0.0-20231025203758-c4f33415bf55/go.mod h1:4k4QO+dQ3R5FofL+SanAUZe+/QfeK0+OIuwDIRu2vSg=
 github.com/tailscale/wireguard-go v0.0.0-20261125191149-d74d4ff62061 h1:wwKhjUjxTN7Xp9tEJb3I/O0CspKEPkDXy9Aje08A/gY=
 github.com/tailscale/wireguard-go v0.0.0-20261125191149-d74d4ff62061/go.mod h1:Hl7pyu83xNjc1LY5e9apq2mWm8Hl76wRtJbwZ2XISqY=
+github.com/tailscale/wireguard-go v0.0.0-20261204003109-5d2f71d36889 h1:+09PwX5hiw7SSqiZfQ186I4e/UGLeml0ocuyd1F84xQ=
+github.com/tailscale/wireguard-go v0.0.0-20261204003109-5d2f71d36889/go.mod h1:Hl7pyu83xNjc1LY5e9apq2mWm8Hl76wRtJbwZ2XISqY=
 github.com/tc-hib/winres v0.3.1 h1:CwRjEGrKdbi5CvZ4ID+iyVhgyfatxFoizjPhzez9Io4=
 github.com/tc-hib/winres v0.3.1/go.mod h1:C/JaNhH3KBvhNKVbvdlDWkbMDO9H4fKKDaN7/07SSuk=
 github.com/titanous/json5 v1.0.0 h1:hJf8Su1d9NuI/ffpxgxQfxh/UiBFZX7bMPid0rIL/7s=

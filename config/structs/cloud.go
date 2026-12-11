@@ -19,7 +19,7 @@ type CompanionConfig struct {
 	// Hostname 节点主机名；为空时使用 alk-<本机主机名>。
 	// 客户端按 alk- 前缀探测随行节点。
 	Hostname string `default:""`
-	// AuthKey tailnet 认证密钥；为空时无法加入 tailnet（随行不会启动）。
+	// AuthKey tailnet 认证密钥；为空时走交互登录（登录链接写入 ts_url.txt）。
 	AuthKey string `default:""`
 	// ControlURL 控制平面地址（如自建 Headscale）；为空时使用 Tailscale 官方控制平面。
 	ControlURL string `default:""`

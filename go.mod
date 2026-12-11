@@ -8,7 +8,7 @@ require (
 	github.com/cxykevin/alkaid0-prompt-splitter v0.0.5
 	github.com/cxykevin/alkaid0-search-engine v0.0.4
 	github.com/cxykevin/feederback v0.0.0-20260804093139-1b929c4bcce5
-	github.com/cxykevin/tslite v0.0.1
+	github.com/cxykevin/tslite v0.0.2
 	github.com/expr-lang/expr v1.17.8
 	github.com/glebarez/go-sqlite v1.22.0
 	github.com/glebarez/sqlite v1.11.0
@@ -56,7 +56,7 @@ require (
 	github.com/safchain/ethtool v0.7.0 // indirect
 	github.com/tailscale/certstore v0.1.1-0.20260409135935-3638fb84b77d // indirect
 	github.com/tailscale/go-winio v0.0.0-20231025203758-c4f33415bf55 // indirect
-	github.com/tailscale/wireguard-go v0.0.0-20261125191149-d74d4ff62061 // indirect
+	github.com/tailscale/wireguard-go v0.0.0-20261204003109-5d2f71d36889 // indirect
 	github.com/tklauser/go-sysconf v0.4.0 // indirect
 	github.com/tklauser/numcpus v0.12.0 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect

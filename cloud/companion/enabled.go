@@ -4,6 +4,7 @@ package companion
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -210,8 +211,23 @@ func (m *manager) serve(cfg structs.CompanionConfig, server structs.RPCConfig, f
 	_, err := srv.Up(upCtx)
 	upCancel()
 	if err != nil {
-		_ = srv.Close()
-		return fmt.Errorf("connect tailnet: %w", err), ctx.Err() != nil
+		if ctx.Err() != nil {
+			_ = srv.Close()
+			return nil, true
+		}
+		// 交互登录：Up 在 NeedsLogin 状态不会自己返回，超时是预期路径。
+		// 这时节点仍在后台等待用户在浏览器里完成认证，不能销毁它，
+		// 否则 ts_url.txt 里的链路会立刻失效。继续等登录真正完成。
+		if errors.Is(err, context.DeadlineExceeded) && m.loginURLSnapshot() != "" {
+			logger.Info("companion waiting for interactive login")
+			if waitErr := awaitLogin(ctx, srv); waitErr != nil {
+				_ = srv.Close()
+				return fmt.Errorf("wait for login: %w", waitErr), ctx.Err() != nil
+			}
+		} else {
+			_ = srv.Close()
+			return fmt.Errorf("connect tailnet: %w", err), false
+		}
 	}
 	if ctx.Err() != nil {
 		_ = srv.Close()
@@ -247,6 +263,25 @@ func (m *manager) serve(cfg structs.CompanionConfig, server structs.RPCConfig, f
 	return nil, true
 }
 
+// awaitLogin 等待交互登录后的节点真正拿到 tailnet 地址。
+//
+// 只用于 Up 因等待登录而超时的场景：此时 tslite 节点仍在后台轮询登录
+// 状态，用户批准后 BackendState 会变成 Running 并分配地址。
+func awaitLogin(ctx context.Context, srv *tslite.Server) error {
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for {
+		if ip4, ip6 := srv.TailscaleIPs(); ip4.IsValid() || ip6.IsValid() {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
 // buildServer 按配置构造 tslite 节点。
 func buildServer(cfg structs.CompanionConfig, authURL func(string)) *tslite.Server {
 	return &tslite.Server{
@@ -254,6 +289,11 @@ func buildServer(cfg structs.CompanionConfig, authURL func(string)) *tslite.Serv
 		Hostname:   hostname(cfg),
 		AuthKey:    cfg.AuthKey,
 		ControlURL: cfg.ControlURL,
+		// 显式使用系统拨号器。tslite 默认走 netns 拨号器（SO_BINDTODEVICE
+		// 绑定它探测到的默认网卡），在 Clash TUN / VPN 这类策略路由环境里
+		// 会绕过路由表，控制面的 /key 请求会永久挂起，交互登录因此拿不到
+		// auth URL。普通 net.Dialer 跟随系统路由，兼容性更好。
+		SystemDial: (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
 		Logf: func(format string, a ...any) {
 			logger.Debug(format, a...)
 		},
