@@ -13,6 +13,18 @@ import (
 	"github.com/cxykevin/alkaid0/internal/configutil"
 )
 
+// tempLogDir 返回一个不参与测试清理的日志目录。
+// 日志文件句柄随进程存活（没有 Close API），Windows 上 t.TempDir() 的
+// RemoveAll 会因为文件仍被占用而失败，因此改用 MkdirTemp 并留给系统临时目录回收。
+func tempLogDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "alkaid0-log-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestExpandPath(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	tests := []struct {
@@ -215,11 +227,7 @@ func TestOpenLogTruncatesExistingFile(t *testing.T) {
 // TestLogger 测试初始化和基本日志功能。
 func TestLogger(t *testing.T) {
 	// 日志文件句柄随进程存活，不能放在 t.TempDir()（Windows 上 RemoveAll 会失败）。
-	dir, err := os.MkdirTemp("", "alkaid0-log-test-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(envLogName, dir)
+	t.Setenv(envLogName, tempLogDir(t))
 
 	Load()
 
@@ -401,7 +409,7 @@ func TestNew_WithoutInit(t *testing.T) {
 	loggerInited.Store(false)
 
 	// 设置测试日志目录（文件名由程序按时间戳生成，不会写进工作区）
-	t.Setenv(envLogName, t.TempDir())
+	t.Setenv(envLogName, tempLogDir(t))
 
 	// 调用 New 应该自动初始化
 	l := New("test-auto-init")
@@ -423,7 +431,7 @@ func TestNew_WithoutInit(t *testing.T) {
 // TestNew_AlreadyInited 测试在已初始化时调用 New
 func TestNew_AlreadyInited(t *testing.T) {
 	// 确保已初始化
-	t.Setenv(envLogName, t.TempDir())
+	t.Setenv(envLogName, tempLogDir(t))
 	Load()
 
 	// 调用 New
@@ -441,7 +449,7 @@ func TestNew_AlreadyInited(t *testing.T) {
 // TestSolvePanic_NoPanic 测试没有 panic 的情况
 func TestSolvePanic_NoPanic(t *testing.T) {
 	// 设置测试日志目录
-	t.Setenv(envLogName, t.TempDir())
+	t.Setenv(envLogName, tempLogDir(t))
 
 	// 在 defer 中调用 SolvePanic，但不触发 panic
 	defer SolvePanic()
