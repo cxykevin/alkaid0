@@ -43,7 +43,7 @@ func RefreshFile(cwd, relPath, content string, symbols []FileSymbol) error {
 			ext = mapped
 		}
 	}
-	content = string(truncateContent(ext, []byte(content)))
+	content = string(truncateRunes(truncateContent(ext, []byte(content)), maxIndexFileRunes))
 
 	cdb, err := getOrCreateDB(cwd)
 	if err != nil {

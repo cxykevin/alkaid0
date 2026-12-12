@@ -24,15 +24,48 @@ var globalLogLevel = 1
 
 const defaultLogDir = "~/.config/alkaid0"
 const envLogName = "ALKAID0_LOG_PATH"
-const logFilePattern = `^log[0-9]{8}-[0-9]{6}(-[0-9]+)?\.log$`
+
+// logFilePattern 本程序生成的日志文件名：log-YYYYMMDD-HHMMSS[-N].log
+const logFilePattern = `^log-?[0-9]{8}-[0-9]{6}(-[0-9]+)?\.log$`
+
+// legacyLogFilePattern 旧版产物也纳入回收：固定名 log.log（历史 installer 默认值）
+// 与撞名后缀 log-<n>.log。它们不会被新命名规则匹配，若不显式回收会永久占着目录，
+// 并且可能把 O_EXCL 的候选名耗尽，导致日志初始化失败。
+const legacyLogFilePattern = `^(log\.log|log-[0-9]+\.log)$`
+
 const maxLogFiles = 10
 
 var logPath string
 
 var logFileNamePattern = regexp.MustCompile(logFilePattern)
+var legacyLogFileNamePattern = regexp.MustCompile(legacyLogFilePattern)
+
+// logFileNameAt 返回时间戳日志文件名。
+func logFileNameAt(now time.Time) string {
+	return "log-" + now.Format("20060102-150405") + ".log"
+}
 
 func defaultLogPathAt(now time.Time) string {
-	return filepath.Join(defaultLogDir, "log"+now.Format("20060102-150405")+".log")
+	return filepath.Join(defaultLogDir, logFileNameAt(now))
+}
+
+// timestampedLogPath 把 ALKAID0_LOG_PATH 归一化成带时间戳的日志文件路径。
+//
+// 配置值既可以是目录（/var/log/alkaid0），也可以是具体文件名（历史 installer
+// 写的是 /var/log/alkaid0/log.log）；两种情况都只取其所在目录，实际文件名固定
+// 为 log-YYYYMMDD-HHMMSS.log。这样占位/固定名不会再与旧文件撞名，日志清理也能
+// 统一按目录进行。
+func timestampedLogPath(configured string, now time.Time) string {
+	expanded := configutil.ExpandPath(configured)
+	if info, err := os.Stat(expanded); err == nil && info.IsDir() {
+		return filepath.Join(expanded, logFileNameAt(now))
+	}
+	// 目录尚不存在（首次启动）时没有扩展名、或以分隔符结尾 → 仍按目录处理。
+	if filepath.Ext(expanded) == "" || strings.HasSuffix(configured, "/") ||
+		strings.HasSuffix(configured, string(filepath.Separator)) {
+		return filepath.Join(expanded, logFileNameAt(now))
+	}
+	return filepath.Join(filepath.Dir(expanded), logFileNameAt(now))
 }
 
 // Path 返回当前日志文件路径；日志尚未初始化时返回默认路径模板所在目录之外的空串。
@@ -56,7 +89,7 @@ func Dir() string {
 
 // openLogFile 以独占方式创建日志文件。
 //
-// 默认日志文件名精确到秒（logYYYYMMDD-HHMMSS.log）。此前用 O_TRUNC 打开：
+// 日志文件名精确到秒（log-YYYYMMDD-HHMMSS.log）。此前用 O_TRUNC 打开：
 // 同一秒内启动的第二个进程会把第一个进程刚写入的日志清空（多进程部署下丢日志）。
 // 改为 O_EXCL 独占创建，重名时追加 -<n> 后缀（该后缀仍被 logFilePattern 匹配，
 // 不会逃过 maxLogFiles 清理）。
@@ -87,9 +120,21 @@ func openLogFile(path string) (*os.File, error) {
 type storedLogFile struct {
 	name string
 	path string
+	mod  time.Time
 }
 
-func cleanupDefaultLogs(dir, currentPath string) error {
+// isManagedLogName 是否是本程序生成的日志文件（含旧版遗留命名）。
+func isManagedLogName(name string) bool {
+	return logFileNamePattern.MatchString(name) || legacyLogFileNamePattern.MatchString(name)
+}
+
+// cleanupLogFiles 只保留 maxLogFiles 个最新日志，其余删除。
+//
+// 无论日志路径来自默认值还是显式 ALKAID0_LOG_PATH，都会执行清理：显式路径
+// （如 installer 默认的 /var/log/alkaid0/log.log）以前不参与清理，目录里的
+// 老文件会一直堆着，最终占满 O_EXCL 的候选名让日志初始化失败。
+// currentPath 是本次刚打开的文件，始终保留；其余按 mtime 由旧到新淘汰。
+func cleanupLogFiles(dir, currentPath string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
@@ -97,7 +142,7 @@ func cleanupDefaultLogs(dir, currentPath string) error {
 
 	files := make([]storedLogFile, 0, len(entries))
 	for _, entry := range entries {
-		if !logFileNamePattern.MatchString(entry.Name()) {
+		if !isManagedLogName(entry.Name()) {
 			continue
 		}
 		info, err := entry.Info()
@@ -107,30 +152,43 @@ func cleanupDefaultLogs(dir, currentPath string) error {
 		files = append(files, storedLogFile{
 			name: entry.Name(),
 			path: filepath.Join(dir, entry.Name()),
+			mod:  info.ModTime(),
 		})
 	}
 
-	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
-	removeCount := len(files) - maxLogFiles
-	if removeCount <= 0 {
-		return nil
+	// 由旧到新排序；mtime 相同的（同一秒）按文件名兜底，保证结果稳定。
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].mod.Equal(files[j].mod) {
+			return files[i].name < files[j].name
+		}
+		return files[i].mod.Before(files[j].mod)
+	})
+
+	keep := make(map[string]bool, maxLogFiles)
+	keepCount := 0
+	if currentPath != "" {
+		keep[filepath.Clean(currentPath)] = true
+		keepCount = 1
+	}
+	for i := len(files) - 1; i >= 0 && keepCount < maxLogFiles; i-- {
+		clean := filepath.Clean(files[i].path)
+		if keep[clean] {
+			continue
+		}
+		keep[clean] = true
+		keepCount++
 	}
 
 	var firstErr error
 	for _, file := range files {
-		if removeCount == 0 {
-			break
-		}
-		if filepath.Clean(file.path) == filepath.Clean(currentPath) {
+		if keep[filepath.Clean(file.path)] {
 			continue
 		}
 		if err := os.Remove(file.path); err != nil && !os.IsNotExist(err) {
 			if firstErr == nil {
 				firstErr = err
 			}
-			continue
 		}
-		removeCount--
 	}
 	return firstErr
 }
@@ -182,13 +240,14 @@ func Load() {
 			globalLogLevel = 3
 		}
 	}
-	// 读取环境变量。显式路径保持原样，不参与默认日志清理。
-	isDefaultPath := false
+	// 读取环境变量。显式路径只取所在目录，文件名统一带时间戳：
+	// 固定文件名（如 installer 默认的 /var/log/alkaid0/log.log）在 O_EXCL 下会与
+	// 上一次启动的文件撞名，-1..-100 后缀也会被历史文件耗尽，最终静默降级到 stderr、
+	// 日志全部丢失。统一成 log-<日期>-<时间>.log 后每次启动都是新文件。
 	if path := os.Getenv(envLogName); path != "" {
-		logPath = path
+		logPath = timestampedLogPath(path, time.Now())
 	} else {
 		logPath = defaultLogPathAt(time.Now())
-		isDefaultPath = true
 	}
 
 	// 展开用户目录路径
@@ -224,11 +283,9 @@ func Load() {
 	// 创建logger，输出到文件
 	Logger = log.New(file, "", log.LstdFlags)
 
-	// 默认日志只清理程序生成的时间戳文件；显式路径不参与清理。
-	if isDefaultPath {
-		if err := cleanupDefaultLogs(dir, expandedPath); err != nil {
-			fmt.Fprintf(os.Stderr, "log cleanup failed: %v\n", err)
-		}
+	// 无论默认路径还是显式路径，都只保留最近 maxLogFiles 个日志文件。
+	if err := cleanupLogFiles(dir, expandedPath); err != nil {
+		fmt.Fprintf(os.Stderr, "log cleanup failed: %v\n", err)
 	}
 
 	// 初始化异步日志channel

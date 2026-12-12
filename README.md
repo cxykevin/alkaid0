@@ -62,7 +62,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o alkaid0 .
 
 ## 日志
 
-直接启动二进制文件时，默认日志保存在 `~/.config/alkaid0/logYYYYMMDD-HHMMSS.log`，每次启动按启动时间生成独立文件；同名文件会覆盖打开，默认目录最多保留 10 份日志。Linux 系统级别安装使用 `/var/log/alkaid0/log.log`，Windows 系统级别安装使用 `C:\ProgramData\alkaid0\log.log`。设置 `ALKAID0_LOG_PATH` 后使用指定路径，并跳过默认日志清理。
+直接启动二进制文件时，默认日志保存在 `~/.config/alkaid0/log-YYYYMMDD-HHMMSS.log`，每次启动按启动时间生成独立文件，日志目录只保留最新 10 份（历史上遗留的 `log.log`、`log-N.log` 也会一并回收）。Linux 系统级别安装写入 `/var/log/alkaid0/`，Windows 系统级别安装写入 `C:\ProgramData\alkaid0\`。设置 `ALKAID0_LOG_PATH` 可指定日志目录（写成文件名时只取其所在目录），实际文件名同样是 `log-<日期>-<时间>.log`，同样只保留 10 份。
 
 > 日志经过脱敏处理（脱去 Provider URL / KEY），但会保留请求的 Model ID 和 Agent Name 以及完整输入输出。日志不会携带工作区信息但 AI 模型的输出可能会包含部分用户代码。
 
@@ -560,7 +560,7 @@ CGO_ENABLED=0 go build -trimpath -tags enable_companion -ldflags="-s -w" -o alka
 - `/feedback <反馈内容>`: 提交反馈到反馈服务端
 - `/goal [文本|clear]`: 查看/设置会话目标（goal）；无参数显示当前值，`clear` 清除。设置后每轮请求都会强制注入上下文顶端，并在主 Agent 结束时由内部 goal-check 校验是否完成；校验通过后 goal 自动清空
 - `/help`: 显示命令帮助（无参数）
-- `/index [clean|status|cancel|lsp-reset|history [limit]]`: 构建代码库索引（提取 LSP 符号 → 提交 embedding 任务）；子命令：`clean` 清库、`status` 显示进度、`cancel` 停止、`lsp-reset` 重置 LSP 失败计数、`history [limit]` 后台索引当前工作目录全部会话的历史轮次（每会话可选只取最近 `limit` 轮，已索引的跳过）
+- `/index [clean|status|cancel|lsp-reset|history [limit]]`: 构建代码库索引（提取 LSP 符号 → 提交 embedding 任务）；子命令：`clean` 清库、`status` 显示进度、`cancel` 停止、`lsp-reset` 重置 LSP 失败计数、`history [limit]` 后台索引当前工作目录全部会话的历史轮次（每会话可选只取最近 `limit` 轮，已索引的跳过）。为防全盘扫描拖垮进程，单次索引最多 2 万个文件、单个文件最多 10 万字符；单个目录直接子项超过 1 万个立即终止；文件系统根、家目录、系统目录（`/etc`、`/var`、`/proc`、`/sys`、`/dev`、`/run`）、用户桌面/下载等目录拒绝建立索引
 - `/init`: 分析代码库并生成 AGENTS.md 指导文件（无参数）
 - `/mask add <值>|del <值>|clean [--force]`: 管理自定义脱敏值，`add` 出站脱敏并在响应中还原，`del` 停止脱敏；`clean` 立即清理过期的自动映射（默认按 `key_mapping_idle_hours` 判定，`--force` 忽略空闲阈值清掉所有非自定义映射）
 - `/reload`: 从磁盘重载配置（无参数）

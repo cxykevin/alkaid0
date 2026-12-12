@@ -34,9 +34,111 @@ func TestExpandPath(t *testing.T) {
 func TestDefaultLogPathAt(t *testing.T) {
 	now := time.Date(2026, time.August, 18, 14, 30, 15, 0, time.Local)
 	got := defaultLogPathAt(now)
-	want := filepath.Join(defaultLogDir, "log20260818-143015.log")
+	want := filepath.Join(defaultLogDir, "log-20260818-143015.log")
 	if got != want {
 		t.Fatalf("defaultLogPathAt() = %q, want %q", got, want)
+	}
+}
+
+func TestLogFileNamePattern(t *testing.T) {
+	matched := []string{
+		"log-20261212-201052.log",
+		"log-20261212-201052-3.log",
+		"log20260818-143015.log", // 旧版格式仍由新规则接管
+	}
+	for _, name := range matched {
+		if !logFileNamePattern.MatchString(name) {
+			t.Errorf("expected %q to match %s", name, logFilePattern)
+		}
+	}
+	for _, name := range []string{"log.log", "log-7.log", "other.log", "log-20261212-201052.txt"} {
+		if logFileNamePattern.MatchString(name) {
+			t.Errorf("expected %q not to match %s", name, logFilePattern)
+		}
+	}
+	for _, name := range []string{"log-20261212-201052.log", "log.log", "log-7.log", "log20260818-143015.log"} {
+		if !isManagedLogName(name) {
+			t.Errorf("expected %q to be managed (reclaimable)", name)
+		}
+	}
+	for _, name := range []string{"other.log", "log-20261212-201052.txt"} {
+		if isManagedLogName(name) {
+			t.Errorf("expected %q not to be managed", name)
+		}
+	}
+}
+
+func TestTimestampedLogPath(t *testing.T) {
+	now := time.Date(2026, time.August, 18, 14, 30, 15, 0, time.Local)
+	dir := t.TempDir()
+	want := filepath.Join(dir, "log-20260818-143015.log")
+
+	// 已存在的目录：直接用目录 + 时间戳文件名
+	if got := timestampedLogPath(dir, now); got != want {
+		t.Errorf("dir: got %q, want %q", got, want)
+	}
+	// 历史 installer 的固定文件名（log.log）也只取其所在目录
+	if got := timestampedLogPath(filepath.Join(dir, "log.log"), now); got != want {
+		t.Errorf("file: got %q, want %q", got, want)
+	}
+	// 尚不存在的目录（无扩展名）按目录处理
+	missing := filepath.Join(dir, "logs")
+	wantMissing := filepath.Join(missing, "log-20260818-143015.log")
+	if got := timestampedLogPath(missing, now); got != wantMissing {
+		t.Errorf("missing dir: got %q, want %q", got, wantMissing)
+	}
+}
+
+func TestCleanupLogFilesKeepsNewestTenWithLegacyNames(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2026, time.August, 18, 12, 0, 0, 0, time.Local)
+
+	write := func(name string, mod time.Time) {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for i := range 8 {
+		write(fmt.Sprintf("log-20260818-1200%02d.log", i), base.Add(time.Duration(i)*time.Minute))
+	}
+	write("log.log", base.Add(-3*time.Minute))
+	write("log-7.log", base.Add(-2*time.Minute))
+	write("log20260818-115959.log", base.Add(-time.Minute))
+	current := filepath.Join(dir, "log-20260818-120100.log")
+	write(filepath.Base(current), base.Add(2*time.Hour))
+
+	if err := cleanupLogFiles(dir, current); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	managed := 0
+	names := map[string]bool{}
+	for _, e := range entries {
+		if isManagedLogName(e.Name()) {
+			managed++
+			names[e.Name()] = true
+		}
+	}
+	if managed != maxLogFiles {
+		t.Errorf("managed logs = %d, want %d", managed, maxLogFiles)
+	}
+	if !names[filepath.Base(current)] {
+		t.Errorf("current log %q must be kept", current)
+	}
+	// 最旧的两个 legacy 文件应被淘汰。
+	for _, name := range []string{"log.log", "log-7.log"} {
+		if names[name] {
+			t.Errorf("oldest legacy log %q should be removed", name)
+		}
 	}
 }
 
@@ -54,7 +156,7 @@ func TestCleanupDefaultLogs(t *testing.T) {
 		}
 	}
 	current := filepath.Join(dir, "log20260818-143001.log")
-	if err := cleanupDefaultLogs(dir, current); err != nil {
+	if err := cleanupLogFiles(dir, current); err != nil {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 12; i++ {
@@ -68,10 +170,14 @@ func TestCleanupDefaultLogs(t *testing.T) {
 			t.Errorf("expected %s to be removed, err=%v", name, err)
 		}
 	}
-	for _, name := range []string{"log.log", "log20260818-143099.txt", "other.log"} {
+	for _, name := range []string{"log20260818-143099.txt", "other.log"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Errorf("non-matching file %s should remain: %v", name, err)
 		}
+	}
+	// log.log 属于历史遗留命名，必须被回收（它曾占着 O_EXCL 的固定名导致日志丢失）。
+	if _, err := os.Stat(filepath.Join(dir, "log.log")); !os.IsNotExist(err) {
+		t.Errorf("legacy log.log should be removed, err=%v", err)
 	}
 }
 
@@ -98,8 +204,12 @@ func TestOpenLogTruncatesExistingFile(t *testing.T) {
 
 // TestLogger 测试初始化和基本日志功能。
 func TestLogger(t *testing.T) {
-	os.Setenv(envLogName, "test.log")
-	defer os.Remove("test.log")
+	// 日志文件句柄随进程存活，不能放在 t.TempDir()（Windows 上 RemoveAll 会失败）。
+	dir, err := os.MkdirTemp("", "alkaid0-log-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envLogName, dir)
 
 	Load()
 

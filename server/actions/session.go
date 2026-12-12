@@ -1131,9 +1131,13 @@ func loadSession(cwd string, id *uint32, knowID bool, hidden ...bool) (*structs.
 		go func() {
 			defer close(obj.indexDone)
 			if err := codebase.RunIndex(context.Background(), cwd, nil); err != nil {
+				// 索引被拒绝（根目录/家目录/系统目录）或扫描失败时不再补 tempfs：
+				// 否则会为该目录打开（甚至创建）codebase 库，对本来不该索引的位置
+				// 留下副作用。会话历史索引与会话库绑定，照常执行。
 				logger.Debug("auto index: %v", err)
+			} else {
+				indexTempfs(cwd)
 			}
-			indexTempfs(cwd)
 			// 历史索引：只补当前会话（其它会话由 /index history 或释放兜底处理）。
 			indexSessionHistory(sess, cwd)
 		}()

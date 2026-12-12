@@ -99,7 +99,7 @@ Environment Variables:
     ALKAID0_DEBUG        Enable debug mode (true | false)
     ALKAID0_LOG_LEVEL    Set log level (default: info)
                          (debug | info | warn | error)
-    ALKAID0_LOG_PATH     Set log file path
+    ALKAID0_LOG_PATH     Set log directory (file name is log-<date>-<time>.log)
     ALKAID0_CONFIG_PATH  Set config file path
 
 %s// if(alkaid0.works){ do_not_panic(); }%s

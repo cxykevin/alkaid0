@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cxykevin/alkaid0/context/lsp"
 	"github.com/cxykevin/alkaid0/context/outline"
@@ -29,6 +31,9 @@ type IndexStatus struct {
 	CurrentFile string `json:"currentFile"`
 	Status      string `json:"status"` // "scanning" | "indexing" | "completed" | "error"
 	Error       string `json:"error,omitempty"`
+	// Truncated 扫描因文件总数上限提前结束；Note 是给客户端/用户看的说明。
+	Truncated bool   `json:"truncated,omitempty"`
+	Note      string `json:"note,omitempty"`
 }
 
 // indexingLocks 防止同一目录并发索引
@@ -113,6 +118,145 @@ var skipDirs = map[string]bool{
 	".serverless":  true,
 	".terraform":   true,
 	"third_party":  true,
+}
+
+// ---------------------------------------------------------------------------
+// 索引规模与目录范围限制（防止对系统目录/用户大目录建索引把进程撑爆）
+// ---------------------------------------------------------------------------
+
+const (
+	// maxIndexFileRunes 单个文件最多进入索引的字符数（超出截断，按 UTF-8 边界）。
+	maxIndexFileRunes = 100000
+)
+
+var (
+	// maxIndexFiles 单次全量索引最多收集的文件数；超出后停止扫描，只索引已收集部分。
+	// 用 var 是为了让测试能注入更小的上限；生产值 20000。
+	maxIndexFiles = 20000
+	// maxDirEntries 单个目录的直接子项上限；超过即判定该目录不该被索引
+	// （系统目录、依赖缓存、容器层数据等），整个索引立即终止并报错。
+	maxDirEntries = 10000
+)
+
+// ErrTooManyEntries 单个目录的直接子项数超过 maxDirEntries。
+var ErrTooManyEntries = errors.New("directory contains too many entries")
+
+// blockedIndexSubtrees 整棵子树都不允许索引的系统目录：里面不会有独立代码库，
+// 而遍历它们（/etc 配置、/proc 内核视图、/dev 设备节点等）可能直接撑爆内存。
+//
+// /var 只在根目录级别拒绝：macOS 的临时目录（/var/folders/...）与 /var/lib 下的
+// 测试目录是合法的索引目标，整棵拒绝会让正常测试/项目无法索引。
+var blockedIndexSubtrees = []string{"/etc", "/proc", "/sys", "/dev", "/run"}
+
+// blockedIndexRootsExact 只拒绝目录本身（其下的具体项目仍可索引）。
+var blockedIndexRootsExact = map[string]bool{
+	"/": true, "/home": true, "/Users": true, "/root": true, "/var": true,
+	"/mnt": true, "/media": true, "/srv": true, "/opt": true, "/tmp": true,
+}
+
+// blockedUserSubdirs 用户家目录下不允许索引的常见“大杂烩”目录。
+// 整棵子树都拒绝：/home/alice/Desktop、/home/alice/Downloads/... 等。
+var blockedUserSubdirs = map[string]bool{
+	"desktop": true, "downloads": true, "download": true, "documents": true,
+	"music": true, "videos": true, "pictures": true, "photos": true,
+	"public": true, "templates": true,
+	"桌面": true, "下载": true, "文档": true, "图片": true,
+	"音乐": true, "视频": true, "模板": true, "公共": true,
+}
+
+// isUserContainerName 判断某一路径段是否“用户集合目录”（家目录的父级）。
+func isUserContainerName(name string) bool {
+	switch strings.ToLower(name) {
+	case "home", "users", "user", "用户":
+		return true
+	}
+	return false
+}
+
+// checkIndexRoot 判断 cwd 是否允许建立代码库索引。
+//
+// 索引是实现上下文检索的基础，但根目录/家目录/系统目录一旦被索引，就会把
+// 整盘文件（docker overlay、系统配置、桌面文件）读入内存——实测可在数十分钟内
+// 把 7 GiB 的机器连同 swap 打满并被内核 OOM killer 杀掉。这里在扫描前直接拒绝。
+func checkIndexRoot(absCwd string) error {
+	slash := filepath.ToSlash(filepath.Clean(absCwd))
+	if slash == "/" {
+		return fmt.Errorf("refusing to index %s: filesystem root is too broad", slash)
+	}
+	// Windows 盘符根（C:\）同样拒绝。
+	if vol := filepath.VolumeName(absCwd); vol != "" &&
+		strings.Trim(slash, "/") == strings.Trim(filepath.ToSlash(vol), "/") {
+		return fmt.Errorf("refusing to index %s: filesystem root is too broad", slash)
+	}
+	if blockedIndexRootsExact[slash] {
+		return fmt.Errorf("refusing to index %s: system-wide directory is too broad", slash)
+	}
+	for _, sub := range blockedIndexSubtrees {
+		if slash == sub || strings.HasPrefix(slash, sub+"/") {
+			return fmt.Errorf("refusing to index %s: %s is excluded from codebase indexing", slash, sub)
+		}
+	}
+
+	parts := strings.Split(strings.Trim(slash, "/"), "/")
+	// 家目录本身：/home/alice、/Users/alice、/mnt/xdata/user/alice。
+	// 末段是目录自身（可能就是用户名），所以容器名只在非末段中判断。
+	for i, p := range parts {
+		if i == len(parts)-1 {
+			continue
+		}
+		if !isUserContainerName(p) {
+			continue
+		}
+		if len(parts)-i-1 == 1 {
+			return fmt.Errorf("refusing to index %s: user home directory is too broad", slash)
+		}
+	}
+	// 家目录下的大目录（含其整棵子树）。
+	for i, p := range parts {
+		if i < 2 || !blockedUserSubdirs[strings.ToLower(p)] {
+			continue
+		}
+		if isUserContainerName(parts[i-2]) {
+			return fmt.Errorf("refusing to index %s: personal data directory is not a codebase", slash)
+		}
+	}
+	return nil
+}
+
+// shouldSkipIndexDir 判断遍历中遇到的目录是否整体跳过。
+func shouldSkipIndexDir(absDir string) bool {
+	slash := filepath.ToSlash(absDir)
+	// docker/containerd 的 overlay 数据：每个镜像层都是一份完整文件系统副本
+	// （.../overlay2/<id>/diff/usr/...），不可能包含工作区源码。
+	if strings.Contains(slash, "/overlay2/") {
+		return true
+	}
+	for _, sub := range blockedIndexSubtrees {
+		if slash == sub || strings.HasPrefix(slash, sub+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// truncateRunes 把内容截断到最多 max 个字符（rune），保持 UTF-8 边界。
+func truncateRunes(content []byte, max int) []byte {
+	if max <= 0 || len(content) == 0 {
+		return content
+	}
+	count := 0
+	for off := 0; off < len(content); {
+		_, size := utf8.DecodeRune(content[off:])
+		if size <= 0 {
+			return content
+		}
+		if count == max {
+			return content[:off]
+		}
+		count++
+		off += size
+	}
+	return content
 }
 
 // privacyFiles 隐私文件名（精确匹配）
@@ -713,6 +857,18 @@ func RunIndex(ctx context.Context, cwd string, broadcastFn func(IndexStatus)) er
 	}
 	broadcastFn = throttledBroadcast(broadcastFn)
 
+	absCwd, err := filepath.Abs(cwd)
+	if err != nil {
+		return fmt.Errorf("abs cwd: %w", err)
+	}
+
+	// 系统目录/家目录/根目录不允许建索引：它们会把整盘内容读入内存并拖垮进程。
+	// 放在白名单检查之前，保证"拒绝"比"LSP 未配置"更早、更明确地暴露。
+	if err := checkIndexRoot(absCwd); err != nil {
+		broadcastFn(IndexStatus{Status: "error", Error: err.Error()})
+		return err
+	}
+
 	whitelist := getWhitelistExts(cwd)
 	if len(whitelist) == 0 {
 		return fmt.Errorf("no supported extensions found (LSP not configured)")
@@ -734,11 +890,6 @@ func RunIndex(ctx context.Context, cwd string, broadcastFn func(IndexStatus)) er
 		rules = append(rules, withBase(loadGitignore(dir), relDir(cwd, dir))...)
 		dirRules[dir] = rules
 		return rules
-	}
-
-	absCwd, err := filepath.Abs(cwd)
-	if err != nil {
-		return fmt.Errorf("abs cwd: %w", err)
 	}
 
 	// 防止同一目录并发索引。必须先占锁再注册 cancel：
@@ -812,6 +963,9 @@ func RunIndex(ctx context.Context, cwd string, broadcastFn func(IndexStatus)) er
 		seq uint64
 	}
 	var files []fileInfo
+	// 每个目录已看到的直接子项数：超过 maxDirEntries 立即终止整个索引。
+	dirEntryCount := make(map[string]int)
+	limitReached := false
 
 	walkErr := filepath.WalkDir(cwd, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -827,6 +981,15 @@ func RunIndex(ctx context.Context, cwd string, broadcastFn func(IndexStatus)) er
 			return nil
 		}
 
+		// 单目录条目上限：在任何跳过规则之前统计，避免"跳过规则很多的目录"被漏判。
+		// 超过上限基本可以断定这里不是代码库（容器层、依赖缓存、系统数据），
+		// 继续遍历只会把内存打满，因此立即终止整个索引并报错。
+		parent := filepath.Dir(path)
+		dirEntryCount[parent]++
+		if dirEntryCount[parent] > maxDirEntries {
+			return fmt.Errorf("%w: %s (> %d)", ErrTooManyEntries, parent, maxDirEntries)
+		}
+
 		// 符号链接一律跳过：WalkDir/lstat 看到的是链接本身（无法做越界判断），
 		// 而 os.ReadFile 会跟随链接读到目标——工作区内一个指向外部的链接
 		// 即可把工作区外（甚至隐私路径）的内容读入索引。
@@ -835,6 +998,11 @@ func RunIndex(ctx context.Context, cwd string, broadcastFn func(IndexStatus)) er
 		}
 
 		if d.IsDir() {
+			// 系统目录子树与容器 overlay 数据整棵跳过（见 blockedIndexSubtrees）。
+			// 用 absCwd+relPath 拼绝对路径：WalkDir 的 cwd 可能是相对路径。
+			if shouldSkipIndexDir(filepath.Join(absCwd, filepath.FromSlash(relPath))) {
+				return filepath.SkipDir
+			}
 			name := d.Name()
 			// 跳过常见忽略目录和隐藏目录（. 和 .. 除外）
 			if skipDirs[name] || (strings.HasPrefix(name, ".") && name != "." && name != "..") {
@@ -868,7 +1036,13 @@ func RunIndex(ctx context.Context, cwd string, broadcastFn func(IndexStatus)) er
 			return nil
 		}
 
-		// 4) 大小检查（> 2MB 跳过）
+		// 4) 文件总数上限：达到后不再读取/收集，停止整个扫描（只索引已收集部分）。
+		if len(files) >= maxIndexFiles {
+			limitReached = true
+			return filepath.SkipAll
+		}
+
+		// 5) 大小检查（> 2MB 跳过）
 		info, err := d.Info()
 		if err != nil {
 			return nil
@@ -880,19 +1054,20 @@ func RunIndex(ctx context.Context, cwd string, broadcastFn func(IndexStatus)) er
 			return nil
 		}
 
-		// 5) 读取内容
+		// 6) 读取内容
 		content, readErr := os.ReadFile(path)
 		if readErr != nil {
 			return nil
 		}
 
-		// 6) 二进制检测
+		// 7) 二进制检测
 		if isBinary(content) {
 			return nil
 		}
 
-		// 7) 内容截断：按文件类型限制索引行数
+		// 8) 内容截断：先按文件类型限制行数，再按字符数硬上限截断（保持 UTF-8 边界）
 		content = truncateContent(ext, content)
+		content = truncateRunes(content, maxIndexFileRunes)
 
 		scannedPaths[relPath] = true
 		files = append(files, fileInfo{
@@ -908,9 +1083,15 @@ func RunIndex(ctx context.Context, cwd string, broadcastFn func(IndexStatus)) er
 	}
 
 	total := len(files)
+	note := ""
+	if limitReached {
+		note = fmt.Sprintf("file limit reached: stopped scanning at %d files", maxIndexFiles)
+	}
 	broadcastFn(IndexStatus{
-		Total:  total,
-		Status: "scanning",
+		Total:     total,
+		Status:    "scanning",
+		Truncated: limitReached,
+		Note:      note,
 	})
 
 	// -----------------------------------------------------------------------
@@ -1075,7 +1256,7 @@ func RunIndex(ctx context.Context, cwd string, broadcastFn func(IndexStatus)) er
 				// 队列空且没有在途任务才算结束：最后一条任务可能刚被取走、
 				// 仍在写入或失败统计，提前报 completed 会与真实结果不一致。
 				if ds.QueueLen == 0 && ds.Processing == 0 {
-					broadcastFn(terminalIndexStatus(total, ds.Failed-failuresBefore))
+					broadcastFn(terminalIndexStatus(total, ds.Failed-failuresBefore, limitReached, note))
 					return
 				}
 				broadcastFn(IndexStatus{
@@ -1089,18 +1270,20 @@ func RunIndex(ctx context.Context, cwd string, broadcastFn func(IndexStatus)) er
 	} else {
 		// ds0.Processing == 0 保证所有失败都已计入 Failed（失败统计先于
 		// in-flight 计数递减），可以直接判定终态。
-		broadcastFn(terminalIndexStatus(total, ds0.Failed-failuresBefore))
+		broadcastFn(terminalIndexStatus(total, ds0.Failed-failuresBefore, limitReached, note))
 	}
 	return nil
 }
 
 // terminalIndexStatus 构造索引终态：本轮有嵌入失败时如实报告 error，
 // 而不是无论真实结果如何都写 completed（失败条目已降级 BM25，可重新索引重试）。
-func terminalIndexStatus(total, failed int) IndexStatus {
+func terminalIndexStatus(total, failed int, truncated bool, note string) IndexStatus {
 	st := IndexStatus{
 		Total:     total,
 		Processed: total,
 		Status:    "completed",
+		Truncated: truncated,
+		Note:      note,
 	}
 	if failed > 0 {
 		st.Status = "error"
