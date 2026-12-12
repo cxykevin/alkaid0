@@ -144,13 +144,23 @@ func TestCleanupLogFilesKeepsNewestTenWithLegacyNames(t *testing.T) {
 
 func TestCleanupDefaultLogs(t *testing.T) {
 	dir := t.TempDir()
-	for i := 1; i <= 12; i++ {
-		name := fmt.Sprintf("log20260818-1430%02d.log", i)
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
+	// 显式设置 mtime：Windows/macOS 的文件时间粒度与顺序和 Linux 不同，
+	// 依赖"同一秒写入 → 同 mtime + 文件名兜底"会让淘汰结果在 CI 上不可复现。
+	base := time.Date(2026, 8, 18, 14, 30, 0, 0, time.Local)
+	writeWithTime := func(name string, mod time.Time) {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, mod, mod); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"log.log", "log20260818-143099.txt", "other.log"} {
+	for i := 1; i <= 12; i++ {
+		writeWithTime(fmt.Sprintf("log20260818-1430%02d.log", i), base.Add(time.Duration(i)*time.Second))
+	}
+	writeWithTime("log.log", base.Add(-time.Minute))
+	for _, name := range []string{"log20260818-143099.txt", "other.log"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("keep"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -390,9 +400,8 @@ func TestNew_WithoutInit(t *testing.T) {
 	// 重置初始化标志
 	loggerInited.Store(false)
 
-	// 设置测试日志文件
-	os.Setenv(envLogName, "test_new.log")
-	defer os.Remove("test_new.log")
+	// 设置测试日志目录（文件名由程序按时间戳生成，不会写进工作区）
+	t.Setenv(envLogName, t.TempDir())
 
 	// 调用 New 应该自动初始化
 	l := New("test-auto-init")
@@ -414,8 +423,7 @@ func TestNew_WithoutInit(t *testing.T) {
 // TestNew_AlreadyInited 测试在已初始化时调用 New
 func TestNew_AlreadyInited(t *testing.T) {
 	// 确保已初始化
-	os.Setenv(envLogName, "test_new2.log")
-	defer os.Remove("test_new2.log")
+	t.Setenv(envLogName, t.TempDir())
 	Load()
 
 	// 调用 New
@@ -432,9 +440,8 @@ func TestNew_AlreadyInited(t *testing.T) {
 
 // TestSolvePanic_NoPanic 测试没有 panic 的情况
 func TestSolvePanic_NoPanic(t *testing.T) {
-	// 设置测试日志文件
-	os.Setenv(envLogName, "test_panic.log")
-	defer os.Remove("test_panic.log")
+	// 设置测试日志目录
+	t.Setenv(envLogName, t.TempDir())
 
 	// 在 defer 中调用 SolvePanic，但不触发 panic
 	defer SolvePanic()
