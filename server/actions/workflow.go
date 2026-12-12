@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 
 	"github.com/cxykevin/alkaid0/storage/structs"
@@ -214,8 +215,8 @@ func workflowLogEntryCost(entry any) int {
 // 由调用方置 logsTruncated）。
 func workflowLogStart(events []structs.WorkflowEvents, budget int) int {
 	total := 0
-	for i := len(events) - 1; i >= 0; i-- {
-		cost := workflowLogEntryCost(workflowLogEntry(events[i]))
+	for i, event := range slices.Backward(events) {
+		cost := workflowLogEntryCost(workflowLogEntry(event))
 		if total+cost > budget {
 			return i + 1
 		}
