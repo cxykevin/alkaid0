@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/cxykevin/alkaid0/config"
@@ -142,18 +144,45 @@ func TestRunIndexFileLimit(t *testing.T) {
 	writeTxtFiles(t, dir, 6)
 	t.Cleanup(func() { closeTestDir(dir) })
 
-	var last IndexStatus
-	err := RunIndex(context.Background(), dir, func(s IndexStatus) { last = s })
-	if err != nil {
+	// RunIndex 在嵌入队列尚未清空时会立即返回，终态由后台轮询 goroutine 稍后
+	// 广播（见 index.go 的 embedding 进度轮询）。因此不能假设返回时已是终态，
+	// 也不能裸读回调写入的变量：Windows 上队列清空较慢，曾因此偶发失败。
+	var (
+		mu   sync.Mutex
+		last IndexStatus
+	)
+	terminal := make(chan IndexStatus, 1)
+	broadcast := func(s IndexStatus) {
+		mu.Lock()
+		last = s
+		mu.Unlock()
+		if s.Status == "completed" || s.Status == "error" {
+			select {
+			case terminal <- s:
+			default:
+			}
+		}
+	}
+	if err := RunIndex(context.Background(), dir, broadcast); err != nil {
 		t.Fatalf("RunIndex: %v", err)
 	}
-	if !last.Truncated {
-		t.Errorf("Truncated = false, want true (status=%+v)", last)
+
+	var final IndexStatus
+	select {
+	case final = <-terminal:
+	case <-time.After(10 * time.Second):
+		mu.Lock()
+		final = last
+		mu.Unlock()
+		t.Fatalf("RunIndex 未在 10s 内广播终态: last=%+v", final)
 	}
-	if last.Total != maxIndexFiles {
-		t.Errorf("Total = %d, want %d", last.Total, maxIndexFiles)
+	if !final.Truncated {
+		t.Errorf("Truncated = false, want true (status=%+v)", final)
 	}
-	if last.Note == "" {
+	if final.Total != maxIndexFiles {
+		t.Errorf("Total = %d, want %d", final.Total, maxIndexFiles)
+	}
+	if final.Note == "" {
 		t.Errorf("Note should explain the truncation, got empty")
 	}
 }
