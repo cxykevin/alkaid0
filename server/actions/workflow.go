@@ -114,6 +114,16 @@ func broadcastWorkflowEvent(sessionID, runID string, ev runTool.WorkflowEvent) {
 	if _, exists := payload["workflow"]; !exists {
 		payload["workflow"] = runID
 	}
+	// 单个事件也可能超大（graph 事件经常携带整张图，运行中每次结构变化都会推）。
+	// 事件已落库，这里改为推一次受预算保护的快照（graph 过大时带 graphTruncated），
+	// 绝不把超过客户端读上限的帧发出去。
+	if raw, err := json.Marshal(map[string]any{"sessionId": sessionID, "update": payload}); err == nil && len(raw) > workflowStatusFrameLimit {
+		logger.Warn("workflow event %s/%s too large (%d bytes), falling back to snapshot", sessionID, ev.Type, len(raw))
+		if cwd, chatID, cerr := sessionID2Cwd(sessionID); cerr == nil {
+			broadcastWorkflowSnapshot(sessionID, chatID, cwd, runID, nil)
+		}
+		return
+	}
 	if err := broadcastSessionUpdate(sessionID, map[string]any{"sessionId": sessionID, "update": payload}, 0); err != nil {
 		logger.Warn("workflow event broadcast failed: %v", err)
 	}
@@ -135,6 +145,9 @@ type SessionWorkflowStatusResponse struct {
 	// LogsTruncated 表示事件日志超过单帧预算，只返回了最近的一部分
 	// （更早的事件被省略，见 workflowStatusFrameLimit）。
 	LogsTruncated bool `json:"logsTruncated,omitempty"`
+	// GraphTruncated 表示 graph 本身过大、已从响应/快照通知中省略（其余字段
+	// 仍完整），避免单帧超过客户端读上限把连接打断。
+	GraphTruncated bool `json:"graphTruncated,omitempty"`
 }
 type SessionWorkflowInputRequest struct {
 	SessionID string         `json:"sessionId"`
@@ -182,12 +195,12 @@ func activeWorkflowJob(req SessionWorkflowRequest) (*runTool.Job, error) {
 	return job, nil
 }
 
-// workflowStatusFrameLimit 是客户端（alcoh）对单个 JSON-RPC 帧的默认读上限
-// （internal/acp/transport_desktop.go 的 defaultMaxRPCLine）。服务端返回的
-// workflow/status 响应必须能装进这个上限：长 workflow 会积累上千条事件，响应
-// 一旦超过它，客户端 ReadMessage 报 read limit exceeded 后直接关闭连接，表现为
-// 「查看 workflow 信息时 ACP 连接挂掉」。
-const workflowStatusFrameLimit = 4 << 20
+// workflowStatusFrameLimit 是服务端单帧的软预算：客户端（alcoh）对单个 JSON-RPC
+// 帧的默认读上限是 4 MiB（internal/acp/transport_desktop.go 的 defaultMaxRPCLine），
+// 这里取一半留足外层包装余量，避免「恰好卡在 4 MiB」的边缘帧把连接打断
+// （ReadMessage 报 read limit exceeded 后直接关闭连接，表现为 ACP 连接挂掉）。
+// workflow/status 响应与 workflow 快照通知都受它约束。
+const workflowStatusFrameLimit = 2 << 20
 
 // workflowStatusFrameMargin 预留给 JSON-RPC 外层包装、字段名与空白。
 const workflowStatusFrameMargin = 192 << 10
@@ -236,6 +249,26 @@ func decodeWorkflowJSON(raw string) any {
 	return value
 }
 
+// trimWorkflowResponse 把响应裁进单帧预算：graph / agentState 过大时依次省略，
+// 省略 graph 时标记 graphTruncated。workflow 元数据本身很小，裁掉这两个字段后
+// 帧一定能送达；客户端看到 graphTruncated 可提示「图表过大」并继续展示状态。
+func trimWorkflowResponse(resp *SessionWorkflowStatusResponse, limit int) {
+	if limit <= 0 {
+		return
+	}
+	if raw, err := json.Marshal(resp); err != nil || len(raw) <= limit {
+		return
+	}
+	if resp.Graph != nil {
+		resp.Graph = nil
+		resp.GraphTruncated = true
+		if raw, err := json.Marshal(resp); err != nil || len(raw) <= limit {
+			return
+		}
+	}
+	resp.AgentState = nil
+}
+
 func workflowSnapshot(db *gorm.DB, chatID uint32, runID, activeStatus string, withLogs bool) (SessionWorkflowStatusResponse, error) {
 	var row structs.Workflows
 	if err := db.Where("chat_id = ? AND run_id IN ?", chatID, workflowStoredRunIDs(chatID, runID)).First(&row).Error; err != nil {
@@ -253,6 +286,9 @@ func workflowSnapshot(db *gorm.DB, chatID uint32, runID, activeStatus string, wi
 		workflow["resultPath"] = row.ResultPath
 	}
 	resp := SessionWorkflowStatusResponse{RunID: runID, TerminalID: row.TerminalID, Status: status, Workflow: workflow, Graph: decodeWorkflowJSON(row.GraphJSON), AgentState: decodeWorkflowJSON(row.AgentStateJSON)}
+	// graph 随 workflow 规模增长可能达到数 MB：单帧装不下时只保留 workflow 元数据，
+	// 否则推送/响应会超过客户端读上限，直接把连接打断。
+	trimWorkflowResponse(&resp, workflowStatusFrameLimit-workflowStatusFrameMargin)
 	if !withLogs {
 		// 快照通知只带 workflow / graph / agentState，不必把全部事件读出来。
 		return resp, nil
@@ -278,6 +314,11 @@ func workflowSnapshot(db *gorm.DB, chatID uint32, runID, activeStatus string, wi
 		}
 	}
 	resp.LogsTruncated = start > 0
+	// 极端情况下（workflow 元数据本身异常大）仍可能超预算：舍弃日志，保证帧送达。
+	if raw, err := json.Marshal(resp); err == nil && len(raw) > workflowStatusFrameLimit-workflowStatusFrameMargin {
+		resp.Logs = nil
+		resp.LogsTruncated = true
+	}
 	return resp, nil
 }
 
@@ -401,6 +442,9 @@ func workflowSnapshotNotification(sessionID, runID string, snap SessionWorkflowS
 	}
 	if snap.AgentState != nil {
 		payload["agentState"] = snap.AgentState
+	}
+	if snap.GraphTruncated {
+		payload["graphTruncated"] = true
 	}
 	return payload
 }

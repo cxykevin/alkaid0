@@ -11,9 +11,9 @@ import (
 	runTool "github.com/cxykevin/alkaid0/tools/tools/run"
 )
 
-// 响应上限直接复用 workflowStatusFrameLimit（alcoh 客户端的默认单帧读上限，
-// 见 internal/acp/transport_desktop.go 的 defaultMaxRPCLine）：响应超过它，
-// 客户端会因 read limit exceeded 直接关闭连接。
+// 响应上限直接复用 workflowStatusFrameLimit：它是服务端 2 MiB 的单帧软预算
+// （取客户端 4 MiB 读上限的一半留足包装余量，见 internal/acp/transport_desktop.go
+// 的 defaultMaxRPCLine）；响应超过客户端上限会因 read limit exceeded 直接关闭连接。
 
 // insertWorkflowWithEvents 写入一条 workflow 记录与 n 条事件；每条事件的
 // payload/raw 都带一段 contentBytes 大小的消息，用于制造超大日志。
@@ -127,5 +127,79 @@ func TestWorkflowStatusKeepsSmallLogs(t *testing.T) {
 	}
 	if len(snap.Logs) != 3 {
 		t.Fatalf("logs = %d，期望 3", len(snap.Logs))
+	}
+}
+
+// TestTrimWorkflowResponseDropsOversizedGraph 验证 graph 本身超过单帧预算时会被
+// 省略（保留 workflow / agentState），并标记 graphTruncated，快照通知同样携带该标记。
+func TestTrimWorkflowResponseDropsOversizedGraph(t *testing.T) {
+	resp := SessionWorkflowStatusResponse{
+		RunID: "r1", TerminalID: "r1", Status: "running",
+		Workflow:   map[string]any{"runId": "r1"},
+		Graph:      map[string]any{"nodes": strings.Repeat("n", 3<<20)},
+		AgentState: map[string]any{"type": "agent", "state": "running"},
+	}
+	trimWorkflowResponse(&resp, workflowStatusFrameLimit)
+	if resp.Graph != nil {
+		t.Error("超大 graph 应被省略")
+	}
+	if !resp.GraphTruncated {
+		t.Error("应标记 GraphTruncated")
+	}
+	if resp.AgentState == nil || resp.Workflow == nil {
+		t.Error("省略 graph 不应影响 workflow / agentState")
+	}
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+	if len(raw) > workflowStatusFrameLimit {
+		t.Fatalf("响应 %d 字节，超过单帧预算 %d", len(raw), workflowStatusFrameLimit)
+	}
+	note := workflowSnapshotNotification("sess_1", "r1", resp)
+	if note["graphTruncated"] != true {
+		t.Errorf("快照通知缺少 graphTruncated: %v", note["graphTruncated"])
+	}
+}
+
+// TestWorkflowSnapshotTrimsOversizedGraph 验证持久化的超大 graph 在快照
+// （withLogs=false）里也会被裁掉，保证运行中推送的 snapshot 帧不会超过客户端读上限。
+func TestWorkflowSnapshotTrimsOversizedGraph(t *testing.T) {
+	cwd, chatID, _ := newWorkflowTestDB(t)
+	db, err := loadDB(cwd)
+	if err != nil {
+		t.Fatalf("loadDB failed: %v", err)
+	}
+	defer closeDB(cwd)
+
+	runID := "run-big-graph"
+	now := time.Now().UTC()
+	graph := `{"nodes":[{"id":"` + strings.Repeat("x", 3<<20) + `"}]}`
+	if err := db.Create(&structs.Workflows{
+		WorkflowID: runID, ChatID: chatID, RunID: workflowRunKey(chatID, runID), TerminalID: runID,
+		Name: "demo", Status: "running", CurrentNode: "n1",
+		GraphJSON:      graph,
+		AgentStateJSON: `{"type":"agent","nodeId":"n1","state":"running"}`,
+		LastSequence:   1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("insert workflow failed: %v", err)
+	}
+
+	snap, err := workflowSnapshot(db, chatID, runID, "", false)
+	if err != nil {
+		t.Fatalf("workflowSnapshot failed: %v", err)
+	}
+	if !snap.GraphTruncated || snap.Graph != nil {
+		t.Errorf("超大 graph 应被省略并标记，graph=%v truncated=%v", snap.Graph, snap.GraphTruncated)
+	}
+	if snap.Workflow == nil || snap.AgentState == nil {
+		t.Error("省略 graph 不应影响 workflow / agentState")
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal failed: %v", err)
+	}
+	if len(raw) > workflowStatusFrameLimit {
+		t.Fatalf("快照 %d 字节，超过单帧预算 %d", len(raw), workflowStatusFrameLimit)
 	}
 }

@@ -2173,6 +2173,120 @@ func TestSessionTerminalHistoryRestored(t *testing.T) {
 	}
 }
 
+// TestSessionTerminalHistorySplitsLargeFrames 验证已结束终端很多时历史推送按字节预算
+// 拆成多条 terminal_update，且 RPC 响应只保留部分内容：客户端（alcoh）WebSocket
+// 单帧读上限为 4 MiB，一次返回全部内容会触发 close 1009 并断开连接。
+func TestSessionTerminalHistorySplitsLargeFrames(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("跳过 Windows")
+	}
+
+	cwd := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(cwd, ".alkaid0"), 0o755); err != nil {
+		t.Fatalf("create .alkaid0: %v", err)
+	}
+	db, err := loadDB(cwd)
+	if err != nil {
+		t.Fatalf("loadDB failed: %v", err)
+	}
+	defer closeDB(cwd)
+	chatID, err := funcs.CreateChat(db, false)
+	if err != nil {
+		t.Fatalf("CreateChat failed: %v", err)
+	}
+	sessionID := registerTestSession(t, cwd, chatID)
+
+	// 40 个已结束终端，每个约 70 KiB：1 MiB 的单帧预算会拆成多帧；
+	// 响应内容总预算 2 MiB 装不下全部内容，只能保留前一部分。
+	const terminalCount = 40
+	const contentLen = 70 << 10
+	want := make(map[string]string, terminalCount)
+	for i := range terminalCount {
+		terminalID := runTool.NewRunID(cwd)
+		runPath, ok := runTool.TempPath(terminalID)
+		if !ok {
+			t.Fatalf("invalid run id: %s", terminalID)
+		}
+		content := fmt.Sprintf("terminal-%d:", i) + strings.Repeat("x", contentLen)
+		want[terminalID] = content
+		if err := db.Create(&structs.ReferFiles{ChatID: chatID, Path: runPath, Content: content, ReadOnly: true}).Error; err != nil {
+			t.Fatalf("insert refer file failed: %v", err)
+		}
+	}
+
+	var pushed []SessionUpdateUpdate
+	call := func(method string, params any, _ *string) error {
+		if method != "session/update" {
+			return nil
+		}
+		if update, ok := params.(SessionUpdate); ok {
+			if u, ok := update.Update.(SessionUpdateUpdate); ok {
+				pushed = append(pushed, u)
+			}
+		}
+		return nil
+	}
+
+	resp, err := SessionTerminalHistory(SessionTerminalHistoryRequest{SessionID: sessionID}, call, 1)
+	if err != nil {
+		t.Fatalf("SessionTerminalHistory failed: %v", err)
+	}
+	if len(pushed) < 2 {
+		t.Fatalf("expected split terminal updates, got %d", len(pushed))
+	}
+	if len(resp.Terminals) != terminalCount {
+		t.Fatalf("response should list every terminal, got %d", len(resp.Terminals))
+	}
+
+	// 推送帧：每条都不超过客户端读上限，且所有终端的内容都完整出现。
+	seen := make(map[string]string, terminalCount)
+	for i, update := range pushed {
+		raw, err := json.Marshal(update)
+		if err != nil {
+			t.Fatalf("marshal pushed update %d: %v", i, err)
+		}
+		if len(raw) > 4<<20 {
+			t.Errorf("pushed frame %d is %d bytes, exceeds client read limit 4 MiB", i, len(raw))
+		}
+		if update.TerminalUpdateType != "full" {
+			t.Errorf("frame %d updateType = %q, want full", i, update.TerminalUpdateType)
+		}
+		if len(update.Terminals) == 0 {
+			t.Errorf("frame %d has no terminals", i)
+		}
+		for _, item := range update.Terminals {
+			if item.Status != "finished" {
+				t.Errorf("frame %d terminal %s status = %q, want finished", i, item.TerminalID, item.Status)
+			}
+			if want[item.TerminalID] != item.Content {
+				t.Errorf("frame %d terminal %s content mismatch", i, item.TerminalID)
+			}
+			seen[item.TerminalID] = item.Content
+		}
+	}
+	if len(seen) != terminalCount {
+		t.Errorf("pushed terminals = %d, want %d", len(seen), terminalCount)
+	}
+
+	// 响应：内容被总量预算裁剪（不是所有终端都保留 content），但元数据齐全、整体大小受限。
+	withContent := 0
+	for _, item := range resp.Terminals {
+		if item.Content != "" {
+			withContent++
+		}
+	}
+	if withContent == 0 || withContent == terminalCount {
+		t.Errorf("response content should be partially trimmed, got %d/%d", withContent, terminalCount)
+	}
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal response: %v", err)
+	}
+	if len(raw) > 4<<20 {
+		t.Errorf("response frame is %d bytes, exceeds client read limit 4 MiB", len(raw))
+	}
+}
+
 // 辅助函数
 func contains(s, substr string) bool {
 	return len(s) > 0 && len(substr) > 0 && strings.Contains(s, substr)

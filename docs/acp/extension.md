@@ -111,7 +111,8 @@ alkaid0 现在遵循 ACP v2 标准事件，且字段置于 update 对象**顶层
 > **终端 ID 与 run ID 是同一个标识**：统一为 `@temp/run/<n>`（形如 `@temp/run/1`），`terminal_update` 的 `terminalId`、`terminal/list` / `status` / `stop` / `history`、`tool_call_update` 的 `alk.cxykevin.top/run_id` 与 `terminal_id`、`wait` / `kill` 的 `command` 参数用的都是它。它同时是终端内容的持久化路径（内部路径 `run/<n>`），因此客户端凭该 ID 就能取回终端的持久化内容。序号按**工作目录**（workspace）重置，ID 在工作目录内唯一——一个工作目录可以有多个会话，因此**查询终端时必须带 `sessionId`**，服务端据此解析出该会话的工作目录并在其中匹配（详见 §5.4）。
 
 - `updateType` ***string***：`full` 或 `incremental`，区分全量和增量推送。
-- `terminals` ***object[]***：当前会话活动终端的完整列表；全量推送时包含每个终端的完整 `content`。任务结束后发送的 `stop` 更新中，该任务已从活动终端列表移除。例外：`alk.cxykevin.top/session/terminal/history` 的全量推送中，`terminals` 为本次取回的**已结束**终端。
+- `terminals` ***object[]***：当前会话活动终端的完整列表；全量推送时包含每个终端的完整 `content`。任务结束后发送的 `stop` 更新中，该任务已从活动终端列表移除。例外：`alk.cxykevin.top/session/terminal/history` 的全量推送中，`terminals` 为本次取回的**已结束**终端；终端较多时该推送会按字节预算**分多帧**，每帧只包含一部分已结束终端，客户端应逐帧并入历史段（见 §3.1）。
+- **活动终端帧的内容预算**：活动终端的 `full` / 增量推送不能拆帧（客户端把 `terminals` 当作活动列表整体替换），因此服务端把本帧所有终端的内容总量限制在约 2 MiB 以内（元数据全部保留；单条内容最多约 3 MiB，超出时截断并保留尾部）。装不下的条目只带元数据，客户端可对单个终端调用 `terminal/status` / `terminal/history` 取回（同样受该预算约束）。这样单帧始终低于客户端 WebSocket 读上限（如 alcoh 为 4 MiB），不会因一次大输出把连接打断。
 - `terminalId` ***string?***：增量推送涉及的终端 ID（统一为 `@temp/run/<n>`，见 §5.4）。
 - `status` ***string?***：终端状态；`start` 表示创建，`running` 表示运行中，`stop` 表示终端会话结束。
 - `content` ***string?***：指定终端当前内容；状态查询和增量更新均会携带。
@@ -158,7 +159,7 @@ alkaid0 现在遵循 ACP v2 标准事件，且字段置于 update 对象**顶层
 
 - `session/resume` 完成连接注册后立即推送一次 `full` 快照。
 - 终端启动、运行期输出刷新、终端结束时推送 `incremental` 更新；`stop` 表示客户端应结束该终端会话。
-- **运行期实时内容**：命令一有输出就按节流（默认 500ms；无输出时每 60s 心跳一次）推送 `incremental`：首帧 `start`，其后 `running`。`content` 与 `terminals[].content` 都是**当前完整内容快照**（`[agent execute] $ <命令>` + 最近输出 + `[Background] Running... (elapsed: …)`），客户端整体替换即可；输出超过 2000 行时快照以 `(omitted)` 开头只保留末尾。命令结束时推送 `stop`，内容为完整最终结果。前台终端在运行期间同样会推送实时内容（此前只在结束时推送一次）。
+- **运行期实时内容**：命令一有输出就按节流（默认 500ms；无输出时每 60s 心跳一次）推送 `incremental`：首帧 `start`，其后 `running`。`content` 与 `terminals[].content` 都是**当前完整内容快照**（`[agent execute] $ <命令>` + 最近输出 + `[Background] Running... (elapsed: …)`），客户端整体替换即可；输出超过 2000 行时快照以 `(omitted)` 开头只保留末尾。命令结束时推送 `stop`，内容为完整最终结果。前台终端在运行期间同样会推送实时内容（此前只在结束时推送一次）。运行中输出很大时，服务端按上一条的帧内容预算裁剪（保留尾部），不会把超过客户端读上限的帧发出去。
 - `alk.cxykevin.top/session/terminal/status` 成功调用时，除 RPC 响应外，还会通过请求 callback 立即推送一条 `full` 更新，包含该终端的完整内容。
 - 终端结束后会从活动终端列表（`terminals`）移除；其内容同时持久化在 `@temp/run/<n>`（见 §3.1 `terminal/history`），客户端可用 `alk.cxykevin.top/session/terminal/history` 按 `terminalId` 取回——服务端重启后依然可查。
 - 推送的终端是 workflow（或该终端已变为 workflow，`kind` 为 `workflow`）时，服务端会在同一条推送之外**附带一条 workflow 快照通知**（`alk.cxykevin.top/session/terminal/workflow/snapshot`，见 §3.2），携带该 workflow 当前的状态、graph 与 agent 状态；同一事件序号只推一次。
@@ -367,7 +368,9 @@ alkaid0 现在遵循 ACP v2 标准事件，且字段置于 update 对象**顶层
 
 `restored` ***boolean?***：仅本方法可能返回，为 `true` 表示该条目来自持久化副本（服务端重启后内存中已无该终端），此时只有 `terminalId` / `sessionId` / `content` 可信；该条目的 `workflow` 由持久化的 workflow 记录判定。
 
-成功时除 RPC 响应外，还会通过该请求的 callback 推送一条 `alk.cxykevin.top/terminal_update`：`updateType` 为 `full`，`terminals` 为本次返回的终端（含完整内容）。只返回一个终端时，该更新顶层同时携带 `terminalId`、`status`（固定为 `stop`）与 `content`，与 `status` 方法的即时推送同构；返回多个终端时不带这三个顶层字段，客户端按 `terminals` 中的 `terminalId` 归并。
+成功时除 RPC 响应外，还会通过该请求的 callback 推送 `alk.cxykevin.top/terminal_update`：`updateType` 为 `full`，`terminals` 为本次取回的已结束终端（含完整内容）。只返回一个终端时，该更新顶层同时携带 `terminalId`、`status`（固定为 `stop`）与 `content`，与 `status` 方法的即时推送同构；返回多个终端时不带这三个顶层字段，客户端按 `terminals` 中的 `terminalId` 归并。
+
+**分帧与响应预算**：已结束终端较多时，服务端按 JSON 字节预算把完整内容拆成**多条** `terminal_update` 推送（每条最多约 1 MiB；单个终端的内容超过约 3 MiB 时会截断并保留尾部）。每帧的 `terminals` 仍然全部是已结束（`finished` / `killed`）条目，客户端应逐帧并入历史段，这不会清空活动终端列表。**单次查询（响应与推送的合集）最多返回 1000 个终端、内容总量最多 20 MiB**：超出时只保留最新的 1000 个终端，其余条目的 `content` 省略为元数据；需要更早的终端时请缩小查询范围，不要期待一次拿到全部历史。RPC 响应中的 `content` 只做兜底：总内容超过约 2 MiB 时仅前面的终端保留内容（单终端最多约 64 KiB），其余只带元数据；完整内容以推送帧为准，也可指定 `terminalId` 单独查询。这样可避免单帧超过客户端 WebSocket 读上限（如 alcoh 为 4 MiB）而被以 `close 1009` 断开连接、触发会话延迟释放。
 
 #### 内容来源与持久化
 
@@ -479,7 +482,7 @@ workflow 终端的临时对象内容不是原始 stdout，而是按事件流渲�
 
   - `workflow` 与快照通知中的 `workflow` 同构；`workflowId` 当前等于 run ID（dynworkflow 的 flow id 见事件里的 `workflow` 字段与 `logs[].payload.workflow`）；`name` 与 `currentAgent` 为**预留字段，当前恒为空字符串**（服务端尚未写入）。
   - `graph` / `agentState` 为 JSON 快照，无数据时省略；`logs` 按 `sequence` 升序返回事件，每项含 `sequence`、`type`、`nodeId`、`agentIndex`、`payload`（持久化的结构化事件）、`raw`（原始 JSONL 行）、`createdAt`。
-  - 单个 JSON-RPC 帧受客户端读上限（4 MiB）约束，因此响应整体（`workflow` + `graph` + `agentState` + `logs`）被限制在该上限以内：事件日志按序列化后的实际字节数从最新往前收集，装不下时**只返回最近的一部分**并置 `logsTruncated: true`（更早的事件被省略）；`graph` 很大时日志可用预算会相应收缩，极端情况下 `logs` 为空。需要更早的日志时请按 `sequence` 分页/缩小范围查询，不要期待一次拿到全部事件。
+  - 单个 JSON-RPC 帧受客户端读上限（4 MiB）约束，服务端按 **2 MiB**（留足外层包装余量）的软预算限制响应整体（`workflow` + `graph` + `agentState` + `logs`）：事件日志按序列化后的实际字节数从最新往前收集，装不下时**只返回最近的一部分**并置 `logsTruncated: true`（更早的事件被省略）；`graph` 本身过大时会被**省略**并置 `graphTruncated: true`（`workflow` / `agentState` 仍完整，日志预算相应扩大），极端情况下 `logs` 为空。需要更早的日志时请按 `sequence` 分页/缩小范围查询，不要期待一次拿到全部事件。
   - `status` 优先取活动 Job 的实时状态（`running` / `finished` / `killed`），Job 不在内存时用持久化终态。
   - 该 run 从未产生事件（库内无记录）、`runId` 不属于本会话或不是 workflow 时返回错误；可选字段 `error` 仅在失败时出现。
 
@@ -502,7 +505,9 @@ workflow 终端的临时对象内容不是原始 stdout，而是按事件流渲�
 
 #### 快照通知 `alk.cxykevin.top/session/terminal/workflow/snapshot`
 
-除按事件增量推送外，服务端还会在**涉及某个 terminal 的查询与推送**中主动通知前端该终端是 workflow：字段与 `workflow/status` 响应同构，直接置于 `update` 顶层——`sessionId`、`sessionUpdate`、`runId` / `terminalId`（两者都是该终端的统一 ID）、`time`、`workflow`（含 `workflowId`、`status`、`currentNode`、`currentAgent`、`lastSequence` 等）、`graph`（完整快照）、`agentState`。**不含 `logs`**：需要完整事件日志时调用 `workflow/status`。
+除按事件增量推送外，服务端还会在**涉及某个 terminal 的查询与推送**中主动通知前端该终端是 workflow：字段与 `workflow/status` 响应同构，直接置于 `update` 顶层——`sessionId`、`sessionUpdate`、`runId` / `terminalId`（两者都是该终端的统一 ID）、`time`、`workflow`（含 `workflowId`、`status`、`currentNode`、`currentAgent`、`lastSequence` 等）、`graph`（JSON 快照）、`agentState`。**不含 `logs`**：需要完整事件日志时调用 `workflow/status`。
+
+快照通知同样受 §3.2 的 **2 MiB** 单帧软预算约束：`graph` 过大时会被省略并在 `update` 顶层置 `graphTruncated: true`（`workflow` / `agentState` 仍完整），客户端应把它当作「图过大、无法在一次推送中完整传输」而不是「没有图」。
 
 触发时机：
 
@@ -510,6 +515,7 @@ workflow 终端的临时对象内容不是原始 stdout，而是按事件流渲�
 - 终端全量/增量推送（含 `session/resume` 的 full 快照）中出现的 workflow 终端，随推送广播快照。
 - 该终端"变为 workflow"（`kind` 变为 `workflow`）时同样按上述规则通知；服务端以**当前 job 的 kind** 或持久化 `Workflows` 记录判定（后者使服务端重启后、内存中已无该 job 的终端也能被识别）。
 - 广播按 `lastSequence` **去重**：同一事件序号只推一次，避免终端周期刷新（60s ticker）重复推送未变化的 workflow 状态；直接查询（status/history）引发的单连接推送不去重。
+- **超大事件降级**：单个 workflow 事件（典型是携带整张图的 `.../workflow/update_graph`）序列化后超过 2 MiB 时不直接推送（事件本身已正常落库），改为广播一次受上述预算保护的快照通知（`graph` 过大时带 `graphTruncated: true`）。客户端不会因为一次巨大的图更新而断连；完整事件仍可通过 `workflow/status` 的 `logs` 查询。
 
 #### 数据库
 

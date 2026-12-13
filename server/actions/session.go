@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cxykevin/alkaid0/config"
 	cfgStructs "github.com/cxykevin/alkaid0/config/structs"
@@ -1658,11 +1659,14 @@ func broadcastTerminalUpdate(sessionID, terminalID, status, content, updateType 
 			}
 		}
 	}
+	// 活动终端帧不能拆分（客户端把 full 快照当作活动列表整体替换）：内容总量裁到
+	// 单帧预算；顶层增量内容同样限制在单终端上限以内，避免大输出把连接打断。
+	resp.Terminals = capTerminalContentBudget(resp.Terminals, terminalFrameContentLimit)
 	update := SessionUpdateUpdate{SessionUpdate: "alk.cxykevin.top/terminal_update", Terminals: resp.Terminals, TerminalUpdateType: updateType}
 	if terminalID != "" {
 		update.TerminalID = terminalID
 		update.Status = status
-		update.Content = content
+		update.Content = truncateTerminalContent(content, terminalHistoryFrameItemLimit)
 	}
 	return broadcastSessionUpdate(sessionID, SessionUpdate{SessionID: sessionID, Update: update}, 0)
 }
@@ -1782,6 +1786,9 @@ func SessionTerminalList(req SessionTerminalListRequest, call func(string, any, 
 		items = append(items, terminalInfo(job, req.SessionID))
 	}
 	sortTerminalInfos(items)
+	// 活动终端列表不能拆帧：限制条目数与内容总量，内容裁到单帧预算。
+	items = capTerminalInfos(items, terminalListMaxCount, terminalListContentLimit)
+	items = capTerminalContentBudget(items, terminalFrameContentLimit)
 	// 列表中的 workflow 终端同样附推快照通知，客户端无需再逐个调用 workflow/status。
 	if call != nil {
 		for i := range items {
@@ -1815,6 +1822,9 @@ func SessionTerminalStatus(req SessionTerminalStatusRequest, call func(string, a
 		return SessionTerminalStatusResponse{}, fmt.Errorf("terminal %s does not belong to session %s", terminalID, req.SessionID)
 	}
 	terminal := terminalInfo(job, req.SessionID)
+	// 单终端内容也必须留在单帧上限内（完整内容可按 terminalId 重新调用，
+	// 仍受同样约束；更早的完整输出见终端自身的日志/输出文件）。
+	terminal.Content = truncateTerminalContent(terminal.Content, terminalHistoryFrameItemLimit)
 	// Status also immediately sends the complete current terminal content to the caller.
 	if call != nil {
 		if err := callSessionUpdate(req.SessionID, call, SessionUpdate{SessionID: req.SessionID, Update: SessionUpdateUpdate{SessionUpdate: "alk.cxykevin.top/terminal_update", Terminals: []SessionTerminalInfo{terminal}, TerminalID: terminal.TerminalID, Status: terminal.Status, Content: terminal.Content, TerminalUpdateType: "full"}}); err != nil {
@@ -1895,6 +1905,149 @@ type SessionTerminalHistoryResponse struct {
 	Terminals []SessionTerminalInfo `json:"terminals"`
 }
 
+// terminalHistory 分帧预算：客户端（alcoh）WebSocket 单帧读上限为 4 MiB，
+// terminal/history 一次返回全部已结束终端时很容易超过该值（客户端会以
+// close 1009 "message too big" 断开，随后会话被延迟释放）。因此推送按 JSON
+// 字节预算拆成多条 terminal_update，每条最多 1 MiB。
+const terminalHistoryFrameBudget = 1 << 20
+
+// terminalHistoryFrameItemLimit 单个终端在推送帧中的内容上限：单个超大终端
+// 独占一帧时也不能超过客户端读上限，截断时保留尾部（终端输出最关心尾部）。
+const terminalHistoryFrameItemLimit = 3 << 20
+
+// terminalListMaxCount 单次返回/推送的终端条目上限：超过时只保留最新的一部分
+// （调用方已按时间升序排序，因此取末尾）。
+const terminalListMaxCount = 1000
+
+// terminalListContentLimit 单次返回/推送的终端内容总量上限（20 MiB）：
+// 超出后其余终端只保留元数据。
+const terminalListContentLimit = 20 << 20
+
+// terminalFrameContentLimit 活动终端全量/增量推送与 terminal/list 响应的内容总预算。
+// 这些帧不能像历史回放那样拆帧（客户端把 full 快照当作活动列表整体替换），
+// 因此必须在单帧内裁到客户端 WebSocket 读上限（4 MiB）以下。
+const terminalFrameContentLimit = 2 << 20
+
+// terminalTruncatedPrefix 终端内容截断时添加的前缀（保留尾部）。
+const terminalTruncatedPrefix = "...(truncated)\n"
+
+// terminalHistoryResponseItemLimit / terminalHistoryResponseBudget 控制 RPC
+// 响应里的内容总量：完整内容已随分帧推送送达，响应只做兜底，超过总预算时
+// 后面的终端只保留元数据（客户端仍可用 terminalId 单独查询）。
+const (
+	terminalHistoryResponseItemLimit = 64 << 10
+	terminalHistoryResponseBudget    = 2 << 20
+)
+
+// terminalInfoJSONLen 估算一条终端信息在 JSON 帧里的字节数。
+func terminalInfoJSONLen(item SessionTerminalInfo) int {
+	if raw, err := json.Marshal(item); err == nil {
+		return len(raw)
+	}
+	return len(item.Content) + 512
+}
+
+// truncateTerminalContent 保留内容末尾 limit 字节，截断时加前缀标记，
+// 并按 UTF-8 边界对齐避免劈开多字节字符。
+func truncateTerminalContent(content string, limit int) string {
+	if limit <= 0 || len(content) <= limit {
+		return content
+	}
+	start := len(content) - limit
+	for start < len(content) && !utf8.RuneStart(content[start]) {
+		start++
+	}
+	return terminalTruncatedPrefix + content[start:]
+}
+
+// splitTerminalHistoryFrames 按 JSON 字节预算把已结束终端分成多条推送帧。
+// 每帧的 terminals 仍然全部是已结束（finished/killed）条目，客户端逐帧并入
+// 历史段，不会清空活动终端列表；单个终端超过预算时独占一帧。
+func splitTerminalHistoryFrames(items []SessionTerminalInfo, budget int) [][]SessionTerminalInfo {
+	frames := make([][]SessionTerminalInfo, 0, 1)
+	current := make([]SessionTerminalInfo, 0, 4)
+	currentSize := 0
+	for _, item := range items {
+		item.Content = truncateTerminalContent(item.Content, terminalHistoryFrameItemLimit)
+		size := terminalInfoJSONLen(item)
+		if len(current) > 0 && currentSize+size > budget {
+			frames = append(frames, current)
+			current = make([]SessionTerminalInfo, 0, 4)
+			currentSize = 0
+		}
+		current = append(current, item)
+		currentSize += size
+	}
+	if len(current) > 0 {
+		frames = append(frames, current)
+	}
+	return frames
+}
+
+// budgetTerminalHistoryResponse 控制 RPC 响应里的内容总量：总量不超预算时
+// 原样返回；超出时逐条把 content 限制到 itemLimit 并按 totalBudget 依次分配，
+// 后面的终端只留元数据。
+func budgetTerminalHistoryResponse(items []SessionTerminalInfo, itemLimit, totalBudget int) []SessionTerminalInfo {
+	total := 0
+	for _, item := range items {
+		total += terminalInfoJSONLen(item)
+	}
+	if total <= totalBudget {
+		return items
+	}
+	out := make([]SessionTerminalInfo, len(items))
+	used := 0
+	for i, item := range items {
+		item.Content = truncateTerminalContent(item.Content, itemLimit)
+		if item.Content != "" {
+			if used+len(item.Content) > totalBudget {
+				item.Content = ""
+			} else {
+				used += len(item.Content)
+			}
+		}
+		out[i] = item
+	}
+	return out
+}
+
+// capTerminalInfos 限制一次返回/推送的终端条目数与内容总量：超过 maxCount 时
+// 只保留最新的 maxCount 个（调用方已按时间升序排序，因此取末尾）；单条内容先按
+// terminalHistoryFrameItemLimit 截断，再按 maxTotalContent 依次分配剩余预算，
+// 装不下的条目只保留元数据。
+func capTerminalInfos(items []SessionTerminalInfo, maxCount, maxTotalContent int) []SessionTerminalInfo {
+	if maxCount > 0 && len(items) > maxCount {
+		items = items[len(items)-maxCount:]
+	}
+	return capTerminalContentBudget(items, maxTotalContent)
+}
+
+// capTerminalContentBudget 把一组终端的内容总量裁到 budget 字节以内，元数据全部
+// 保留。用于不能拆帧的活动终端快照与 terminal/list 响应。
+func capTerminalContentBudget(items []SessionTerminalInfo, budget int) []SessionTerminalInfo {
+	out := make([]SessionTerminalInfo, len(items))
+	used := 0
+	for i, item := range items {
+		item.Content = truncateTerminalContent(item.Content, terminalHistoryFrameItemLimit)
+		if item.Content != "" {
+			remaining := budget - used
+			switch {
+			case remaining <= 0:
+				item.Content = ""
+			case len(item.Content) <= remaining:
+				// 剩余预算装得下，完整保留（不能因为剩余空间小于截断前缀就丢掉）。
+			case remaining <= len(terminalTruncatedPrefix):
+				item.Content = ""
+			default:
+				item.Content = truncateTerminalContent(item.Content, remaining-len(terminalTruncatedPrefix))
+			}
+			used += len(item.Content)
+		}
+		out[i] = item
+	}
+	return out
+}
+
 // terminalStoredContent 读取终端内容的持久化副本（run 工具写入的 @temp/<runPath> temp obj），
 // 并按持久化 Workflows 记录判断该终端是否为 workflow（内存 job 已不在时也能识别）。
 // 终端结束后内存中的任务仍在（未截断内容优先），服务端重启后则由该副本提供内容。
@@ -1963,8 +2116,10 @@ func listStoredTerminals(cwd, sessionID string, chatID uint32) []SessionTerminal
 // 重连或想回看已结束终端时，用本方法按 sessionId（可再按 terminalId）取回内容。
 // 内容优先取内存中未截断的内容快照（与终端全量推送同一份数据）；服务端重启后内存
 // 中已无该终端，则回退到终端结束时持久化的 temp obj 副本（@temp/run/<n>）。
-// 成功时除 RPC 响应外，还会通过该请求的 callback 推送一条 updateType=full 的
-// alk.cxykevin.top/terminal_update，携带同一份内容。
+// 成功时除 RPC 响应外，还会通过该请求的 callback 推送 updateType=full 的
+// alk.cxykevin.top/terminal_update：按字节预算拆成多帧（每帧最多 1 MiB，
+// 每帧只带一部分已结束终端），响应中的 content 也按总预算裁剪，避免一次
+// 返回全部内容导致单帧超过客户端 WebSocket 读上限而断连。
 func SessionTerminalHistory(req SessionTerminalHistoryRequest, call func(string, any, *string) error, _ uint64) (SessionTerminalHistoryResponse, error) {
 	if req.SessionID == "" {
 		return SessionTerminalHistoryResponse{}, fmt.Errorf("sessionId is empty")
@@ -2017,19 +2172,32 @@ func SessionTerminalHistory(req SessionTerminalHistoryRequest, call func(string,
 		}
 	}
 	sortTerminalInfos(terminals)
-	// 复用终端全量推送：把取回的已结束终端连同完整内容推给该请求的连接。
+	// 单次最多返回 1000 个终端、内容总量最多 20 MiB；超出时保留最新的一部分并只留元数据。
+	terminals = capTerminalInfos(terminals, terminalListMaxCount, terminalListContentLimit)
+	// 复用终端全量推送：把取回的已结束终端分批推给该请求的连接。
+	// 单帧过大时客户端会按 WebSocket 读上限断开（close 1009），因此按 JSON
+	// 字节预算拆成多条 terminal_update；每帧的 terminals 仍全部是已结束条目，
+	// 客户端逐帧并入历史段，不会清空活动终端列表。
+	responseTerminals := terminals
 	if call != nil && len(terminals) > 0 {
-		update := SessionUpdateUpdate{SessionUpdate: "alk.cxykevin.top/terminal_update", Terminals: terminals, TerminalUpdateType: "full"}
-		if len(terminals) == 1 {
-			// 单终端查询与 status 的推送同构：顶层带 terminalId / status / content。
-			// 已结束终端在 terminal_update 生命周期中对应 stop。
-			update.TerminalID = terminals[0].TerminalID
-			update.Status = "stop"
-			update.Content = terminals[0].Content
+		for _, frame := range splitTerminalHistoryFrames(terminals, terminalHistoryFrameBudget) {
+			if len(frame) == 0 {
+				continue
+			}
+			update := SessionUpdateUpdate{SessionUpdate: "alk.cxykevin.top/terminal_update", Terminals: frame, TerminalUpdateType: "full"}
+			if len(frame) == 1 {
+				// 单终端查询与 status 的推送同构：顶层带 terminalId / status / content。
+				// 已结束终端在 terminal_update 生命周期中对应 stop。
+				update.TerminalID = frame[0].TerminalID
+				update.Status = "stop"
+				update.Content = frame[0].Content
+			}
+			if err := callSessionUpdate(req.SessionID, call, SessionUpdate{SessionID: req.SessionID, Update: update}); err != nil {
+				return SessionTerminalHistoryResponse{}, err
+			}
 		}
-		if err := callSessionUpdate(req.SessionID, call, SessionUpdate{SessionID: req.SessionID, Update: update}); err != nil {
-			return SessionTerminalHistoryResponse{}, err
-		}
+		// 响应里的内容按预算裁剪：完整内容已随分帧推送送达，客户端也可按 terminalId 单独查询。
+		responseTerminals = budgetTerminalHistoryResponse(terminals, terminalHistoryResponseItemLimit, terminalHistoryResponseBudget)
 		// workflow 终端：逐条附带 workflow 快照通知（内存 job 优先，其次按持久化记录判断），
 		// 使客户端在回看已结束终端时也能拿到 workflow 的 graph / 状态。
 		for i := range terminals {
@@ -2043,7 +2211,7 @@ func SessionTerminalHistory(req SessionTerminalHistoryRequest, call func(string,
 			pushWorkflowSnapshot(call, req.SessionID, cwd, chatID, terminals[i].TerminalID, job)
 		}
 	}
-	return SessionTerminalHistoryResponse{Terminals: terminals}, nil
+	return SessionTerminalHistoryResponse{Terminals: responseTerminals}, nil
 }
 
 func SessionTerminalStop(req SessionTerminalStopRequest, _ func(string, any, *string) error, _ uint64) (SessionTerminalStopResponse, error) {
