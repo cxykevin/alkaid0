@@ -70,7 +70,7 @@ def summarize() -> d.TaskGenerator:
     return d.Result(result)
 ```
 
-The value received from `yield` is the agent result. Use `MultiAgent` for multiple concurrent agent requests:
+The value received from `yield` is an `AgentReply`. It behaves like the original agent result (a string, or a structured value when `structure_output=True`) and also exposes `session_id` and `send(prompt)`, so the same conversation can be continued. Use `MultiAgent` for multiple concurrent agent requests:
 
 ```python
 @flow.node("Calculate")
@@ -81,6 +81,24 @@ def calculate() -> d.TaskGenerator:
     )
     return d.Result(results)
 ```
+
+## Continue a Conversation
+
+`yield d.Agent(...)` returns an `AgentReply` carrying the ACP `session_id`; call `send(prompt)` on it to append another user message to the same conversation. The value received from yielding `send` is another `AgentReply`, so sends can be chained:
+
+```python
+@flow.node("Chat")
+def chat() -> d.TaskGenerator:
+    reply = yield d.Agent("Start the conversation")
+    assert reply.session_id
+    next_reply = yield reply.send("Continue")
+    return d.Result(next_reply)
+```
+
+- `send` reuses the original `Agent`'s `model`, `path`, `structure_output` and ACP connection settings, and counts as a new agent call in the node (its `callIndex` increases).
+- Each send opens a fresh connection, resumes the existing session with `session/resume`, and sends a new `session/prompt`.
+- The same conversation cannot run concurrent sends; wait for the previous send to finish. `MultiAgent` results do not support `send`.
+- Send results are cached by prompt hash (`dynworkflow >= 0.1.6`). On re-run, completed agent/send steps are skipped and execution resumes from the first pending or not-yet-executed send; a node that finishes while an unfinished send remains in cache raises an error.
 
 ## Pass Values Between Nodes
 
@@ -105,7 +123,7 @@ return first(value=1), second(value=2)
 
 ## Run a Workflow
 
-Independent nodes run concurrently. When a node fails, it is immediately marked `error` and reported when reporting is enabled, but sibling nodes continue running. After all nodes finish, collected failures are raised together as an `ExceptionGroup`.
+Independent nodes run concurrently. When a node fails, it is immediately marked `error` and reported when reporting is enabled, but sibling nodes continue running. After all nodes finish, collected failures are raised together as an `ExceptionGroup`. A prompt refused or cancelled by the host raises an error that includes the host's `error_msg` when one was reported (`dynworkflow >= 0.1.6`).
 
 ```python
 flow.run(start())
@@ -115,7 +133,7 @@ flow.run(start())
 
 ## Caching
 
-Persistent caching takes effect only when the relevant workflow, node, function source, session scope, and arguments can be represented in the cache key. A node whose source or arguments cannot be serialized is not cached. The cache is also bypassed when the cache backend is unavailable. A cache hit replays the stored node result and downstream scheduling (including the `Result` + downstream combination introduced in `dynworkflow >= 0.1.4`).
+Persistent caching takes effect only when the relevant workflow, node, function source, session scope, and arguments can be represented in the cache key. A node whose source or arguments cannot be serialized is not cached. The cache is also bypassed when the cache backend is unavailable. A cache hit replays the stored node result and downstream scheduling (including the `Result` + downstream combination introduced in `dynworkflow >= 0.1.4`). The cache database is `<workspace>/.alkaid0/workflow/workflow.db`; successful agent results record their `session_id`, and `send` calls are cached by prompt hash so a re-run continues the same conversation.
 
 ## Clean history value
 

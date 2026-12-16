@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/cxykevin/alkaid0-command-runner v0.1.1
+	github.com/cxykevin/alkaid0-command-runner v0.1.2
 	github.com/cxykevin/alkaid0-prompt-splitter v0.0.5
 	github.com/cxykevin/alkaid0-search-engine v0.0.4
 	github.com/cxykevin/feederback v0.0.0-20260804093139-1b929c4bcce5
