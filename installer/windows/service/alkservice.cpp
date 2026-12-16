@@ -85,7 +85,7 @@ BOOL LaunchTargetExe() {
 
     // 提取当前 EXE 所在目录（保留尾部反斜杠）
     char dirPath[MAX_PATH];
-    strcpy(dirPath, selfPath);
+    snprintf(dirPath, sizeof(dirPath), "%s", selfPath);
     char* pBackslash = strrchr(dirPath, '\\');
     if (!pBackslash) {
         std::cerr << "Failed to parse working directory from executable path."
@@ -95,9 +95,13 @@ BOOL LaunchTargetExe() {
     *(pBackslash + 1) = '\0';  // 截断到目录，保留 '\'
 
     // 构造目标 EXE 完整路径（同目录下的 alkaid0.exe）
+    // dirPath 可能已接近 MAX_PATH，直接 strcat 会越界，改用 snprintf 并检查截断。
     char exePath[MAX_PATH];
-    strcpy(exePath, dirPath);
-    strcat(exePath, "alkaid0.exe");
+    int exePathLen = snprintf(exePath, sizeof(exePath), "%salkaid0.exe", dirPath);
+    if (exePathLen < 0 || exePathLen >= static_cast<int>(sizeof(exePath))) {
+        std::cerr << "Installation path is too long to locate alkaid0.exe." << std::endl;
+        return FALSE;
+    }
 
     // ----- 新增：设置环境变量并创建目录 -----
     // 1. 获取 ProgramData 路径（从环境变量，兼容 MinGW）

@@ -2,6 +2,7 @@ package u
 
 import (
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -43,4 +44,30 @@ func IsSensitivePathName(name string) bool {
 		return true
 	}
 	return false
+}
+
+// sensitivePathRe 是整条路径的凭据判定，语义对齐
+// provider/request/rules/reject.expr 的 read/edit 拒绝规则（含其中的目录分量
+// .ssh / .aws/credentials / .kube/config）。
+//
+// 与 reject.expr 的两处差异都是有意收紧：
+//   - .ssh 允许以路径结束（".ssh" 本身），因为 file 工具会直接拿目录名做
+//     copy/move/link，而 reject.expr 只处理 read/edit 的文件 path；
+//   - 多收 id_ecdsa / .pgpass / credentials，与上面的 IsSensitivePathName 保持一致。
+var sensitivePathRe = regexp.MustCompile(
+	`(?i)(^|[\\/])(\.env($|\.)|\.npmrc$|\.pypirc$|\.netrc$|\.pgpass$|\.git-credentials$|` +
+		`\.aws[\\/]credentials$|\.kube[\\/]config$|\.ssh($|[\\/])|id_rsa$|id_dsa$|id_ecdsa$|` +
+		`id_ed25519$|authorized_keys$|known_hosts$|credentials$)|` +
+		`\.(pem|key|crt|p12|pfx|der|jks|keystore)$`)
+
+// IsSensitivePath 判断整条相对/绝对路径是否指向凭据或密钥文件。
+//
+// 与 IsSensitivePathName 的区别：后者只看单个路径分量（目录遍历时逐层判断），
+// 这里看整条路径，用于拿到完整路径却只有一个字符串的场景（例如 file 工具的
+// src/dst 参数——它可能是 ".alkaid0/temp/x" 这类会绕过文件名判定的目标）。
+func IsSensitivePath(p string) bool {
+	if p == "" {
+		return false
+	}
+	return sensitivePathRe.MatchString(p)
 }

@@ -59,6 +59,63 @@ func wantOK(t *testing.T, res map[string]any) {
 	}
 }
 
+// TestSensitiveSourceGuard 覆盖 V-10：read/edit 靠 reject.expr 拦敏感文件，
+// 但 file 的参数是 src/dst，规则覆盖不到，必须由工具自己挡住"改名洗白"。
+func TestSensitiveSourceGuard(t *testing.T) {
+	session, dir := newSession(t)
+	envPath := filepath.Join(dir, ".env")
+	if err := os.WriteFile(envPath, []byte("TOKEN=secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rejected := []map[string]any{
+		// 转存进 .alkaid0/temp：read 对临时目录放行，是成本最低的一条绕过链。
+		{"type": "move", "src": ".env", "dst": ".alkaid0/temp/a.txt"},
+		// 改名/复制成普通名字，read 的敏感文件名规则随之失效。
+		{"type": "move", "src": ".env", "dst": "leak.txt"},
+		{"type": "copy", "src": ".env", "dst": "leak.txt"},
+		// link 一个普通名字指向 .env，读链接名同样绕过规则。
+		{"type": "link", "src": ".env", "dst": "public.txt"},
+	}
+	for _, kv := range rejected {
+		res := run(t, session, kv)
+		if ok, _ := res["success"].(bool); ok {
+			t.Fatalf("%v must be rejected, got %#v", kv, res)
+		}
+	}
+	if body, err := os.ReadFile(envPath); err != nil || string(body) != "TOKEN=secret\n" {
+		t.Fatalf("source must stay untouched, body=%q err=%v", body, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "leak.txt")); !os.IsNotExist(err) {
+		t.Fatalf("leak.txt must not exist, err=%v", err)
+	}
+
+	// 改名为另一个敏感路径等于给密钥改名：内容仍在 read/edit 规则覆盖下，允许。
+	wantOK(t, run(t, session, map[string]any{"type": "move", "src": ".env", "dst": "deploy/.env.backup"}))
+	if _, err := os.Stat(filepath.Join(dir, "deploy", ".env.backup")); err != nil {
+		t.Fatalf("renamed sensitive file missing: %v", err)
+	}
+
+	// 普通文件不受影响。
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantOK(t, run(t, session, map[string]any{"type": "copy", "src": "main.go", "dst": "copy.go"}))
+
+	// 删除（@trash）不产生可读副本，仍然允许。
+	wantOK(t, run(t, session, map[string]any{"type": "move", "src": "deploy/.env.backup", "dst": "@trash"}))
+
+	// 挂载凭据目录同样拒绝：mount 会把目标整体纳入沙盒可写白名单。
+	sshDir := filepath.Join(dir, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	res := run(t, session, map[string]any{"type": "mount", "src": sshDir, "dst": "keys"})
+	if ok, _ := res["success"].(bool); ok {
+		t.Fatalf("mounting a credential directory must be rejected, got %#v", res)
+	}
+}
+
 func wantErr(t *testing.T, res map[string]any, substr string) {
 	t.Helper()
 	if ok, _ := res["success"].(bool); ok {

@@ -164,6 +164,9 @@ jobs:
   build-msix:
     runs-on: windows-latest
     needs: [ build ]
+    # 同仓库分支发出的 pull_request 也能拿到 secrets（CERT_KEY），
+    # 签名只在非 PR 事件执行，避免 PR 里的代码接触签名私钥。
+    if: github.event_name != 'pull_request'
     steps:
       - name: Checkout 代码
         uses: actions/checkout@v6

@@ -212,6 +212,11 @@ func runFile(session *structs.Chats, args map[string]*any, cross []*any) (bool, 
 	// mount 把工作区之外的绝对目录挂进来：src 是绝对路径，不复用下面的
 	// 工作区相对路径解析。
 	if op == "mount" {
+		// 挂载 ~/.ssh 这类目录等于把凭据目录整体纳入可写白名单；读的时候
+		// reject.expr 虽然还会拦具体文件名，但没必要先把门打开。
+		if u.IsSensitivePath(src) {
+			return fail(cross, "mount source looks like a credential directory: "+src)
+		}
 		return runMount(cross, session, src, dst)
 	}
 
@@ -224,6 +229,13 @@ func runFile(session *structs.Chats, args map[string]*any, cross []*any) (bool, 
 		}
 	}
 	if err != nil {
+		return fail(cross, err.Error())
+	}
+	// 凭据/密钥文件不许被“改名洗白”：read/edit 由内置 reject.expr 按 path
+	// 参数拦截，但 file 工具的参数是 src/dst，规则覆盖不到。缺了这道检查，
+	// `move .env .alkaid0/temp/a.txt` 再 `read .alkaid0/temp/a.txt` 就能把
+	// 内容读出来（.alkaid0/temp 正是拒绝对应规则的例外）。
+	if err := checkSensitiveSource(op, src, dst, dstIsTrash, dstIsTerminal); err != nil {
 		return fail(cross, err.Error())
 	}
 	linkInfo, err := os.Lstat(srcAbs)
@@ -480,6 +492,24 @@ func resolveWorkspaceDst(workspace, p string) (string, error) {
 		return "", fmt.Errorf("skills link directory is read-only: %s", p)
 	}
 	return abs, nil
+}
+
+// checkSensitiveSource 阻止凭据/密钥文件被复制、链接，或被改名到不受保护的位置。
+//
+// 背景：read / edit 有内置 reject.expr 按 path 参数拦截敏感文件，但 file 工具
+// 的参数名是 src/dst，规则匹配不到；没有这道检查时，把 .env 改名成
+// .alkaid0/temp/a.txt（或任意普通名字）再 read 就能绕过。
+//
+// move 仍允许两种目标：删除（@trash）与另一个敏感路径（等于给密钥改名，
+// 内容继续被 read/edit 的规则覆盖）。发往终端同样拒绝——终端回显会把内容带回上下文。
+func checkSensitiveSource(op, src, dst string, dstIsTrash, dstIsTerminal bool) error {
+	if !u.IsSensitivePath(src) {
+		return nil
+	}
+	if op == "move" && (dstIsTrash || (!dstIsTerminal && u.IsSensitivePath(dst))) {
+		return nil
+	}
+	return fmt.Errorf("sensitive file cannot be copied, linked, or renamed to a non-sensitive path: %s", src)
 }
 
 // reclaimMount 删除挂载链接时同步回收挂载表记录。

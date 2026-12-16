@@ -182,9 +182,13 @@ download_and_install() {
     local tag=$3
     local package=$4
     local download_url="https://github.com/cxykevin/alkaid0/releases/download/$tag/$package"
-    local temp_dir="/tmp/alkaid0_install"
+    # 固定路径（旧实现 /tmp/alkaid0_install）可被本地攻击者预置符号链接或同名
+    # 目录：下载产物会在后面的 sudo 安装之前被替换。改用 mktemp 私有目录并
+    # 在脚本退出时清理（trap 展开成实际路径，函数返回后变量不依赖作用域）。
+    local temp_dir
+    temp_dir=$(mktemp -d "${TMPDIR:-/tmp}/alkaid0_install.XXXXXX") || log_error "无法创建临时目录"
+    trap "rm -rf '$temp_dir'" EXIT
     
-    mkdir -p "$temp_dir"
     cd "$temp_dir"
     log_sub "下载: $package"
     curl -L --connect-timeout 10 --max-time 120 -o "$package" "$download_url" || log_error "下载失败"
@@ -213,23 +217,25 @@ download_and_install() {
             sudo chmod +x /usr/bin/alkaid0
             ;;
     esac
-    cd /tmp
+    cd /
     rm -rf "$temp_dir"
+    trap - EXIT
 }
 
 setup_service() {
     local service_manager=$1
+    local tag=$2
     case "$service_manager" in
         systemd)
             log_sub "配置 systemd"
-            sudo curl -L -o /etc/systemd/system/alkaid0.service \
-                "https://github.com/cxykevin/alkaid0/raw/refs/heads/main/installer/linux/service/systemd.service"
+            sudo curl -fsSL -o /etc/systemd/system/alkaid0.service \
+                "https://github.com/cxykevin/alkaid0/raw/refs/tags/$tag/installer/linux/service/systemd.service"
             sudo systemctl daemon-reload && sudo systemctl enable alkaid0 && sudo systemctl start alkaid0
             ;;
         sysvinit)
             log_sub "配置 sysvinit"
-            sudo curl -L -o /etc/init.d/alkaid0 \
-                "https://github.com/cxykevin/alkaid0/raw/refs/heads/main/installer/linux/service/sysv.sh"
+            sudo curl -fsSL -o /etc/init.d/alkaid0 \
+                "https://github.com/cxykevin/alkaid0/raw/refs/tags/$tag/installer/linux/service/sysv.sh"
             sudo chmod +x /etc/init.d/alkaid0
             command -v update-rc.d &> /dev/null && sudo update-rc.d alkaid0 defaults
             command -v chkconfig &> /dev/null && { sudo chkconfig --add alkaid0; sudo chkconfig alkaid0 on; }
@@ -237,8 +243,8 @@ setup_service() {
             ;;
         openrc)
             log_sub "配置 openrc"
-            sudo curl -L -o /etc/init.d/alkaid0 \
-                "https://github.com/cxykevin/alkaid0/raw/refs/heads/main/installer/linux/service/openrc.sh"
+            sudo curl -fsSL -o /etc/init.d/alkaid0 \
+                "https://github.com/cxykevin/alkaid0/raw/refs/tags/$tag/installer/linux/service/openrc.sh"
             sudo chmod +x /etc/init.d/alkaid0
             sudo rc-update add alkaid0 default && sudo rc-service alkaid0 start
             ;;
@@ -278,7 +284,7 @@ main() {
     if [ "$PKG_INSTALL" = false ]; then
         if [ "$SERVICE_MANAGER" != "none" ]; then
             log_main "配置服务（binary 安装）"
-            setup_service "$SERVICE_MANAGER"
+            setup_service "$SERVICE_MANAGER" "$TAG"
         else
             log_warn "未检测到服务管理器，跳过服务配置"
             log_sub "手动运行: /usr/bin/alkaid0"

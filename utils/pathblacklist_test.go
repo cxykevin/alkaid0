@@ -32,3 +32,30 @@ func TestIsSensitivePathName(t *testing.T) {
 		}
 	}
 }
+
+// TestIsSensitivePath 覆盖整条路径判定（file 工具的 src/dst 是完整路径）：
+// 需要同时识别任意深度的目录分量、扩展名与 Windows 反斜杠，且不误判普通路径。
+func TestIsSensitivePath(t *testing.T) {
+	sensitive := []string{
+		".env", "./.env", "config/.env", "config\\.env.local", "deploy/.env.production.bak",
+		".ssh", "deploy/.ssh", "deploy/.ssh/id_rsa", `C:\Users\u\.ssh\config`,
+		".aws/credentials", ".kube/config", "id_ecdsa", "certs/server.pem",
+		`CERTS\SERVER.PEM`, ".git-credentials", "nested/dir/.pgpass",
+	}
+	for _, p := range sensitive {
+		if !IsSensitivePath(p) {
+			t.Errorf("IsSensitivePath(%q) = false, want true", p)
+		}
+	}
+
+	notSensitive := []string{
+		"", "main.go", "config/app.toml", "docs/.envrc", "environment.txt",
+		"mycredentials.json", "public.pem.bak.txt", "src/.alkaid0/temp/a.txt",
+		"deploy/.sshrc", "keys/README.md",
+	}
+	for _, p := range notSensitive {
+		if IsSensitivePath(p) {
+			t.Errorf("IsSensitivePath(%q) = true, want false", p)
+		}
+	}
+}
