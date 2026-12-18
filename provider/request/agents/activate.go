@@ -95,6 +95,14 @@ func DeactivateAgent(session *structs.Chats, prompt string) error {
 		// prompt or start another summary.
 		return nil
 	}
+	// 内部代理（goal-check）是服务端自用的校验轮：没有需要回传给主 agent 的产出。
+	// 被 ESC / 新用户输入打断时只清运行时状态，不做总结、不写回传消息——否则会发起
+	// 最长 SummaryTimeout(120s) 的总结请求，并把校验轮的无效任务说明当子代理回传
+	// 塞进主 agent 上下文。
+	if oldAgent == GoalCheckInstanceID || session.CurrentAgentID == GoalCheckInstanceID {
+		clearAgentStateLocked(session)
+		return nil
+	}
 	hadActiveAgent := true
 	// 先在内存中清空激活状态，避免工具调用重入时再次把当前会话识别为活跃子代理。
 	// 总结过程可能耗时，状态必须在执行总结前完成切换。
@@ -196,6 +204,16 @@ func ActivateInternalAgent(session *structs.Chats, agentID, instanceID, prompt s
 	return nil
 }
 
+// clearAgentStateLocked 把会话切回主 agent（只改内存），并丢掉内部校验代理未消费的打回标记。
+// 调用方必须持有 AgentLifecycleLock。
+func clearAgentStateLocked(session *structs.Chats) {
+	session.NowAgent = ""
+	session.CurrentAgentID = ""
+	session.CurrentActivatePath = ""
+	session.CurrentAgentConfig = cfgStruct.AgentConfig{}
+	delete(session.TemporyDataOfSession, structs.TempKeyGoalCheckRejected)
+}
+
 // ClearInternalAgent 清理内部代理的运行时激活状态（不写库：内部代理从未持久化 now_agent）。
 func ClearInternalAgent(session *structs.Chats) {
 	if session == nil {
@@ -203,10 +221,30 @@ func ClearInternalAgent(session *structs.Chats) {
 	}
 	session.AgentLifecycleLock()
 	defer session.AgentLifecycleUnlock()
-	session.NowAgent = ""
-	session.CurrentAgentID = ""
-	session.CurrentActivatePath = ""
-	session.CurrentAgentConfig = cfgStruct.AgentConfig{}
+	clearAgentStateLocked(session)
+}
+
+// ResetToMainAgent 把会话切回主 agent，并清掉持久化的 now_agent。
+//
+// 用于「进程在回合中途退出（崩溃/被 kill）后的续接」：崩溃时可能停在子代理或
+// goal-check 里，但已经没有活着的回合值得总结（SummaryFor 只会白等一次网络请求），
+// 因此直接回到主 agent 让目标继续。子代理已落库的消息仍留在历史里。
+func ResetToMainAgent(session *structs.Chats) error {
+	if session == nil {
+		return nil
+	}
+	session.AgentLifecycleLock()
+	hadAgent := session.NowAgent != ""
+	clearAgentStateLocked(session)
+	session.AgentLifecycleUnlock()
+	if !hadAgent || session.DB == nil {
+		return nil
+	}
+	if err := session.DB.Model(&structs.Chats{}).Where("id = ?", session.ID).
+		Update("now_agent", "").Error; err != nil {
+		return err
+	}
+	return nil
 }
 
 // LastAgentOutput 返回指定 agent 最近一条非空 assistant 正文。

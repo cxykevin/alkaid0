@@ -286,7 +286,9 @@ alkaid0 现在遵循 ACP v2 标准事件，且字段置于 update 对象**顶层
 
 语义：
 
-- goal 是会话元数据，不进入消息时间线、不产生 `user_message`，也不触发模型回合。
+- goal 是会话元数据，不进入消息时间线、不产生 `user_message`；写入 goal 本身不触发模型回合。
+- 用户按 Esc（`session/cancel`）中止时不修改 goal：目标保留，下一条提示词照常由主 agent 处理（如果中止时正处在 goal-check，服务端直接丢弃该内部校验轮，不会把它当作子代理停用去总结）。
+- 进程在回合中途退出（崩溃 / 被 kill）后，`session/resume` 冷加载发现「状态停在非空闲 + goal 未完成」时会自动续接一次：先广播 `state_update`（state=running），再把「上一轮被中断、请继续该目标」作为内部运行时通知交给主 agent（不落库 `user_message`），随后照常进行 goal-check。
 - 写入后不可再由 AI 修改（`@goal` 只在为空时允许写一次）；用户可随时用 `/goal` 或 RPC 覆盖/清除。
 - 会话忙碌时也允许写入；同一回合的下一轮请求立即使用新值。
 

@@ -875,6 +875,16 @@ func detectToolCallLoop(session *storageStructs.Chats, toolCallingJSON string) [
 	if err != nil || len(tools) == 0 || session.DB == nil {
 		return nil
 	}
+	// 生命周期工具（activate_agent / deactivate_agent）不参与循环检测：它们的结果
+	// 每次都会改变会话状态（切换/清理当前代理），不是"重复且无进展"的调用。
+	// 尤其 deactivate_agent 是 goal-check 打回的唯一通道——被跳过执行会留下
+	// 无法清除的校验代理，loop 会不断重启校验轮（goal 会话不受 MaxCallCount
+	// 限制，表现为永久卡死）。
+	for _, t := range tools {
+		if isAgentLifecycleTool(t.Name) {
+			return nil
+		}
+	}
 	var msgs []storageStructs.Messages
 	if err := storageStructs.OnActiveBranch(session.DB, session.ID).
 		Where("type = ? AND tool_calling_json_string != ''", storageStructs.MessagesRoleAgent).

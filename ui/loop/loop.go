@@ -286,6 +286,12 @@ func (p *Object) Start(ctx context.Context) {
 		loopCount := 0
 		// goalEmptyRetries 统计“goal 会话主 agent 空输出打回”的连续次数，用于指数退避。
 		goalEmptyRetries := 0
+		// 上一轮被 ESC 打断时可能残留内部校验代理（goal-check）的运行时状态：
+		// 校验轮没有需要回传给主 agent 的产出，直接清掉，避免新回合先带着校验代理
+		// 白跑一次请求（也会让 goal-check 的上下文继续膨胀）。
+		if session.CurrentAgentID == agents.GoalCheckInstanceID {
+			agents.ClearInternalAgent(session)
+		}
 		for {
 			// Stop() 已调用，跳过此轮 AI 交互
 			if p.stopped.Load() {
@@ -589,6 +595,9 @@ func (p *Object) Start(ctx context.Context) {
 		switch callObj.Command {
 		case msgActionSystem:
 			// Internal runtime notices are not persisted as user messages.
+			// 系统通知也是一轮的起点：ESC 之后 stopped 仍是 true，不清掉的话
+			// 这一轮会在第一次检查时就以 StopReasonUser 结束、什么都不做。
+			p.stopped.Store(false)
 			session.AppendSystemPrompt(input)
 			session.ResetLatest()
 			runResponseLoop()
@@ -782,6 +791,12 @@ func (p *Object) handleWaitApprove(session *structs.Chats, call func(AIResponse)
 	restoreToolCtx()
 
 	if pErr != nil {
+		// ESC（Stop）取消工具 context 时，执行中的工具会以 context canceled 失败。
+		// 这不是错误：按用户停止收尾，客户端才不会把"用户按了停止"显示成报错。
+		if p.stopped.Load() && (errors.Is(pErr, context.Canceled) || errors.Is(pErr, context.DeadlineExceeded)) {
+			call(AIResponse{StopReason: StopReasonUser})
+			return false
+		}
 		call(AIResponse{
 			Error:      fmt.Errorf("loop error in pending tool calls: %v", pErr),
 			StopReason: StopReasonError,

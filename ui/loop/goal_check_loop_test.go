@@ -31,6 +31,10 @@ const (
 	goalCheckRejectThenPass goalCheckTestMode = iota
 	goalCheckPassFirst
 	goalCheckEmptyThenPass
+	// goalCheckHangFirst 首个 goal-check 响应吐一段后挂住，直到客户端取消（模拟 ESC）。
+	goalCheckHangFirst
+	// goalCheckRejectAlways 每次 goal-check 都打回（目标永远无法通过）。
+	goalCheckRejectAlways
 )
 
 var loadLoopTestTools sync.Once
@@ -43,6 +47,9 @@ func ensureLoopTestTools(t *testing.T) {
 
 type goalCheckTestServer struct {
 	mode goalCheckTestMode
+
+	// hangStarted goalCheckHangFirst 模式下首个 goal-check 请求吐完首块内容后关闭的信号。
+	hangStarted chan struct{}
 
 	mu         sync.Mutex
 	mainReqs   int
@@ -93,8 +100,15 @@ func (s *goalCheckTestServer) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 
 	model := "test-chat"
 	if isGoalCheck {
-		if s.mode == goalCheckRejectThenPass && idx == 0 {
+		switch {
+		case s.mode == goalCheckRejectAlways:
 			writeGoalCheckRejection(w, model)
+			return
+		case s.mode == goalCheckRejectThenPass && idx == 0:
+			writeGoalCheckRejection(w, model)
+			return
+		case s.mode == goalCheckHangFirst && idx == 0:
+			writeHangingResponse(w, r, s.hangStarted)
 			return
 		}
 		writeTextResponse(w, model, "PASS")
@@ -146,6 +160,25 @@ func writeTextResponse(w http.ResponseWriter, model, text string) {
 	})
 }
 
+// writeHangingResponse 先吐一块内容，然后挂住直到客户端取消：模拟目标校验进行中用户按 ESC。
+func writeHangingResponse(w http.ResponseWriter, r *http.Request, started chan struct{}) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	flusher, _ := w.(http.Flusher)
+	data, _ := json.Marshal(chatChunk("test-chat", map[string]any{"role": "assistant", "content": "checking"}, ""))
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
+	if flusher != nil {
+		flusher.Flush()
+	}
+	if started != nil {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+	}
+	<-r.Context().Done()
+}
+
 func writeGoalCheckRejection(w http.ResponseWriter, model string) {
 	writeSSE(w, []map[string]any{
 		chatChunk(model, map[string]any{
@@ -172,7 +205,7 @@ func setupGoalCheckLoopTest(t *testing.T, mode goalCheckTestMode) (*goalCheckTes
 	setupConfigForTest()
 	ensureLoopTestTools(t)
 
-	srv := &goalCheckTestServer{mode: mode}
+	srv := &goalCheckTestServer{mode: mode, hangStarted: make(chan struct{}, 1)}
 	httpSrv := httptest.NewServer(srv)
 	t.Cleanup(httpSrv.Close)
 
@@ -343,5 +376,108 @@ func TestLoopGoalSessionEmptyResponseRetries(t *testing.T) {
 	}
 	if chat.Goal != "" {
 		t.Fatalf("goal must be cleared after retry + pass, got %q", chat.Goal)
+	}
+}
+
+// waitLoopStopReason 等待本轮以指定原因结束（ESC 场景要接受 StopReasonUser）。
+func waitLoopStopReason(t *testing.T, events <-chan AIResponse, timeout time.Duration, want StopReason) []AIResponse {
+	t.Helper()
+	deadline := time.After(timeout)
+	var got []AIResponse
+	for {
+		select {
+		case resp := <-events:
+			got = append(got, resp)
+			if resp.StopReason == want {
+				return got
+			}
+			if resp.StopReason == StopReasonError {
+				t.Fatalf("loop error: %v", resp.Error)
+			}
+		case <-deadline:
+			t.Fatalf("timeout waiting for stop reason %v (events=%d)", want, len(got))
+		}
+	}
+}
+
+// TestLoopGoalCheckEscKeepsGoalAndReturnsToMain 目标校验请求进行中按 ESC：
+// goal 必须保留，下一条用户消息必须由主 agent 处理（残留校验代理会让它变成校验轮），
+// 之后目标校验通过才清空 goal。
+func TestLoopGoalCheckEscKeepsGoalAndReturnsToMain(t *testing.T) {
+	srv, chat, events, loopObj := setupGoalCheckLoopTest(t, goalCheckHangFirst)
+
+	if err := loopObj.Chat("do the work", nil); err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	select {
+	case <-srv.hangStarted:
+	case <-time.After(15 * time.Second):
+		t.Fatal("goal-check request never started")
+	}
+
+	loopObj.Stop()
+	waitLoopStopReason(t, events, 10*time.Second, StopReasonUser)
+	if strings.TrimSpace(chat.Goal) == "" {
+		t.Fatal("ESC must keep the goal")
+	}
+
+	mainBefore, goalBefore := srv.counts()
+	if err := loopObj.Chat("any new prompt", nil); err != nil {
+		t.Fatalf("Chat 2: %v", err)
+	}
+	waitLoopStop(t, events, 15*time.Second)
+
+	mainAfter, goalAfter := srv.counts()
+	// 关键断言：新提示词必须产生一次主 agent 请求。修复前残留的校验代理会让这一轮
+	// 直接以校验代理身份请求，main 计数不变。
+	if mainAfter != mainBefore+1 {
+		t.Fatalf("main agent requests %d → %d, want exactly one main request for the new prompt (goal %d → %d, agent=%q)",
+			mainBefore, mainAfter, goalBefore, goalAfter, chat.CurrentAgentID)
+	}
+	// 主 agent 完成后重新校验并通过 → goal 被清空。
+	if goalAfter != goalBefore+1 {
+		t.Fatalf("goal-check requests %d → %d, want exactly one re-check", goalBefore, goalAfter)
+	}
+	if chat.CurrentAgentID != "" {
+		t.Fatalf("agent must be back to main after the pass, got %q", chat.CurrentAgentID)
+	}
+	if chat.Goal != "" {
+		t.Fatalf("goal must be cleared once the check passes, got %q", chat.Goal)
+	}
+}
+
+// TestLoopGoalCheckRejectionsKeepExecuting 目标永远无法通过时，每次打回都必须真正执行
+// deactivate_agent（切回主 agent 并继续）。修复前相同的 deactivate_agent 调用在连续
+// 16 次后被工具调用循环检测跳过，校验代理再也不会被清除，goal 会话又不受
+// MaxCallCount 限制 → 无限重启校验轮、主 agent 计数原地不动。
+func TestLoopGoalCheckRejectionsKeepExecuting(t *testing.T) {
+	srv, chat, events, loopObj := setupGoalCheckLoopTest(t, goalCheckRejectAlways)
+
+	if err := loopObj.Chat("do the work", nil); err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+
+	// 超过循环检测阈值（16）两轮，确保「打回 → 主 agent → 再打回」一直推进。
+	const wantRounds = 18
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		mainReqs, goalReqs := srv.counts()
+		if mainReqs >= wantRounds && goalReqs >= wantRounds {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("goal-check rejections stopped making progress: main=%d goal=%d state=%v agent=%q",
+				mainReqs, goalReqs, chat.GetState(), chat.CurrentAgentID)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// 进度本身就是判据：一旦 deactivate_agent 被判为循环（跳过执行），校验代理再也
+	// 清不掉，主 agent 计数会停在上面的阈值处，旧实现即在此超时（见上面的 deadline）。
+
+	loopObj.Stop()
+	waitLoopStopReason(t, events, 30*time.Second, StopReasonUser)
+	if strings.TrimSpace(chat.Goal) == "" {
+		t.Fatal("ESC must keep the goal")
 	}
 }

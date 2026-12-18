@@ -47,6 +47,44 @@ func TestDetectToolCallLoop(t *testing.T) {
 	}
 }
 
+// TestDetectToolCallLoop_LifecycleToolExempt 生命周期工具（deactivate_agent /
+// activate_agent）不参与循环检测：它们的结果每次都改变会话状态（切换/清理当前代理），
+// 不是"重复且无进展"的调用。deactivate_agent 被跳过执行会让 goal-check 的打回失效，
+// 校验代理永不清除 → goal 会话无限重启校验轮（用户看到的是输入后永久卡住）。
+func TestDetectToolCallLoop_LifecycleToolExempt(t *testing.T) {
+	db := setupTestDB(t)
+	defer u.Unwrap(db.DB()).Close()
+	if err := db.Create(&storageStructs.Chats{ID: 7013}).Error; err != nil {
+		t.Fatalf("create chat: %v", err)
+	}
+	reject := `[{"name":"deactivate_agent","id":"call_d1","parameters":{"prompt":"tests still failing"}}]`
+	seedLoopHistory(t, db, 7013, toolCallLoopThreshold-1, reject)
+	session := &storageStructs.Chats{ID: 7013, DB: db}
+	if calls := detectToolCallLoop(session, reject); len(calls) != 0 {
+		t.Errorf("deactivate_agent 不应参与循环检测，实际命中 %v", calls)
+	}
+
+	activate := `[{"name":"activate_agent","id":"call_a1","parameters":{"agent":"reviewer","prompt":"review"}}]`
+	if err := db.Create(&storageStructs.Chats{ID: 7014}).Error; err != nil {
+		t.Fatalf("create chat: %v", err)
+	}
+	seedLoopHistory(t, db, 7014, toolCallLoopThreshold-1, activate)
+	session2 := &storageStructs.Chats{ID: 7014, DB: db}
+	if calls := detectToolCallLoop(session2, activate); len(calls) != 0 {
+		t.Errorf("activate_agent 不应参与循环检测，实际命中 %v", calls)
+	}
+
+	// 普通工具在同一阈值下仍应被判定为循环（豁免只针对生命周期工具）。
+	if err := db.Create(&storageStructs.Chats{ID: 7015}).Error; err != nil {
+		t.Fatalf("create chat: %v", err)
+	}
+	seedLoopHistory(t, db, 7015, toolCallLoopThreshold-1, runLoopJSON)
+	session3 := &storageStructs.Chats{ID: 7015, DB: db}
+	if calls := detectToolCallLoop(session3, runLoopJSON); len(calls) == 0 {
+		t.Errorf("普通工具达到阈值仍应判定为循环")
+	}
+}
+
 // TestDetectToolCallLoop_NoLoop 相同调用未达阈值 / 参数不同的调用不判定循环。
 func TestDetectToolCallLoop_NoLoop(t *testing.T) {
 	db := setupTestDB(t)

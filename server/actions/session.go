@@ -176,6 +176,10 @@ type sessionObj struct {
 	// cron 投递提示词时置位，回合结束（loop 回调 idle）时清除；期间延迟释放
 	// 不会回收会话，因此无人连接的 cron 回合（包括停在等待审批上）不会被中途打断。
 	cronHold bool
+	// resumeGoalPending 冷加载发现「回合中途退出（崩溃/被 kill）且 goal 未完成」
+	// 时置位，SessionResume 在连接注册后据此把工作交回主 agent 继续
+	// （见 maybeContinueInterruptedGoal）。
+	resumeGoalPending atomic.Bool
 	// lastToolStreamTime 工具调用增量流式广播的上次推送时间（限流用）
 	lastToolStreamTime time.Time
 	// clientMask 客户端展示脱敏器（DataMask.MaskClientMessages 开启时惰性创建）。
@@ -1016,6 +1020,13 @@ func loadSession(cwd string, id *uint32, knowID bool, hidden ...bool) (*structs.
 				// 落库失败也要复位内存态：否则整个会话的消息队列会一直卡死。
 				sess.SetState(state.StateIdle)
 			}
+			// goal 未完成却停在非空闲状态 = 进程在回合中途没了（崩溃/被 kill）。
+			// 记下来，等连接 resume 上来把工作交回主 agent 继续（见
+			// maybeContinueInterruptedGoal）：goal 保留，不当作任务完成。
+			if strings.TrimSpace(sess.Goal) != "" {
+				obj.resumeGoalPending.Store(true)
+				logger.Info("session %s: detected interrupted goal turn, will continue on resume", sessID)
+			}
 		}
 
 		// 注册 ACP plan 推送回调：task 工具修改 @task 后触发，向会话所有客户端广播完整 plan。
@@ -1482,6 +1493,46 @@ func (obj *sessionObj) stopMsgQueue() {
 		return
 	}
 	obj.msgQueue.stop()
+}
+
+// goalResumeNotice 续接被中断的 goal 回合时注入给主 agent 的运行时通知。
+// 走 NotifySystem（不落库用户消息），因此客户端只会看到 agent 继续工作。
+const goalResumeNotice = "The previous turn was interrupted before it finished: the alkaid0 process stopped " +
+	"mid-turn (crash or kill), so nothing was lost from the conversation history, but the turn itself was cut off. " +
+	"The session goal is still active. Continue working toward it from where you left off, " +
+	"re-check the current state of the workspace before acting, and do not redo work that is already done."
+
+// maybeContinueInterruptedGoal 处理「回合中途退出（崩溃/被 kill）且 goal 未完成」的续接。
+//
+// 冷加载已经把陈旧的运行状态复位为 Idle（见 loadSession），goal 也不会被动清空，
+// 但没有任何东西会把那一轮接着跑完。这里在连接 resume 之后把工作交回主 agent：
+//   - 先切回主 agent：崩溃可能停在子代理或 goal-check 里，续接轮不该被当成校验轮；
+//   - 有排队消息时不插入通知——排队消息本身就会继续任务，避免多跑一轮；
+//   - 用 NotifySystem 触发（不落库用户消息），并先补一条 running 广播，
+//     因为这条路径不经过 msgqueue 的 running 广播。
+func (obj *sessionObj) maybeContinueInterruptedGoal() {
+	if obj == nil || obj.loop == nil || obj.session == nil {
+		return
+	}
+	if !obj.resumeGoalPending.Swap(false) {
+		return
+	}
+	sess := obj.session
+	if strings.TrimSpace(sess.Goal) == "" || sess.GetState() != state.StateIdle {
+		return
+	}
+	if err := agents.ResetToMainAgent(sess); err != nil {
+		logger.Warn("session %d: failed to reset agent before continuing goal: %v", sess.ID, err)
+	}
+	if obj.msgQueue != nil {
+		if _, items := obj.msgQueue.snapshot(); len(items) > 0 {
+			return
+		}
+	}
+	broadcastStateUpdate(cwd2SessionID(obj.cwd, sess.ID), "running", "", "")
+	if err := obj.loop.NotifySystem(goalResumeNotice); err != nil {
+		logger.Warn("session %d: failed to continue interrupted goal: %v", sess.ID, err)
+	}
 }
 
 // loopJoinTimeout 释放会话时等待 loop goroutine 退出的上限；超时只告警，不阻塞释放。
@@ -2630,6 +2681,11 @@ func SessionResume(req SessionResumeRequest, call func(string, any, *string) err
 	// 先补状态再唤醒：即使此刻仍是空闲，随后的 running 广播会覆盖它。
 	if obj, ok := lookupSession(req.SessionID); ok && obj.msgQueue != nil {
 		obj.msgQueue.wakeup()
+	}
+	// 冷加载时若发现「回合中途退出（崩溃/被 kill）且 goal 未完成」，连接回来后把
+	// 工作交回主 agent 继续（见 maybeContinueInterruptedGoal）。
+	if obj, ok := lookupSession(req.SessionID); ok {
+		obj.maybeContinueInterruptedGoal()
 	}
 
 	// 先补发正在进行的流式消息。此快照与后续 chunk 共用 streamMu，避免加入连接错过内容。
