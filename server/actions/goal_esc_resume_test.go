@@ -226,6 +226,14 @@ func newGoalTestEnv(t *testing.T, mode goalServerMode) *goalTestEnv {
 	if err := obj.session.SaveGoal("all tests pass"); err != nil {
 		t.Fatalf("save goal: %v", err)
 	}
+	// 预置 AI 标题：end_turn 且标题为空时 loop 回调会启动异步 generateTitle，它在测试
+	// 返回后仍在读全局配置，与下一个测试的 setupConfigForTest 写全局配置构成数据竞争
+	// （macOS CI 的 -race 抓到这里）。标题非空即跳过该分支，与本测试关注的 goal 无关。
+	if err := obj.session.DB.Model(&storageStructs.Chats{}).
+		Where("id = ?", obj.session.ID).Update("ai_title", "goal test").Error; err != nil {
+		t.Fatalf("seed ai_title: %v", err)
+	}
+	obj.session.AITitle = "goal test"
 	t.Cleanup(func() {
 		if _, ok := lookupSession(env.sessionID); ok {
 			closeSession(env.sessionID)
