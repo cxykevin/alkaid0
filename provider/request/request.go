@@ -707,6 +707,10 @@ func RejectToolCallsNoDeactivate(session *storageStructs.Chats, reason string, r
 	return session.SaveState(state.StateIdle)
 }
 
+// ErrIncompleteToolCalls 模型声明了工具调用（finish_reason=tool_calls/function_call），
+// 但流式响应里没有任何可解析的完整工具调用。属于可重试的运行时异常。
+var ErrIncompleteToolCalls = errors.New("model declared tool calls but no complete tool call was parsed")
+
 // ErrPendingToolCallChanged 审批时指定的消息已不是当前待审批的工具调用
 // （用户批准的消息与将要执行的消息不一致）。调用方必须放弃执行。
 var ErrPendingToolCallChanged = errors.New("pending tool call changed")
@@ -1508,7 +1512,7 @@ func SendRequest(ctx context.Context, session *storageStructs.Chats, callback fu
 		ok = true
 	}
 	if len(tools) == 0 && (finishReason == "tool_calls" || finishReason == "function_call") {
-		return true, errors.New("model declared tool calls but no complete tool call was parsed")
+		return true, ErrIncompleteToolCalls
 	}
 
 	// 有工具调用时转入审批等待状态，暂停回复处理直到用户或自动规则做出决定

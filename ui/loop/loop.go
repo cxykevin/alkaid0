@@ -54,6 +54,37 @@ func isFatalRetryError(err error) bool {
 	return false
 }
 
+// retryableRuntimeKeywords 流已开始后仍值得重试的运行时错误关键词（不区分大小写）。
+// 上游断流、响应读取中断、工具调用解析不完整等情况重新请求通常即可恢复，
+// 不应因为已经收到过部分分片就立刻终止整轮对话。
+var retryableRuntimeKeywords = []string{
+	"upstream stream interrupted",
+	"stream interrupted before completion",
+	"failed to read response",
+	"unexpected eof",
+	"model declared tool calls but no complete tool call was parsed",
+}
+
+// errEmptyResponse 表示模型完成了一次请求但没有任何正文、思考或工具调用。
+var errEmptyResponse = errors.New("no response")
+
+// isRetryableRuntimeError 判断错误是否属于可重试的运行时异常（流已开始后也重试）。
+func isRetryableRuntimeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, request.ErrIncompleteToolCalls) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, kw := range retryableRuntimeKeywords {
+		if strings.Contains(msg, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 // retryBackoff 返回第 attempt 次重试的退避时长（1s, 2s, 4s ... 不封顶，防溢出）。
 func retryBackoff(attempt int) time.Duration {
 	if attempt < 1 {
@@ -379,10 +410,24 @@ func (p *Object) Start(ctx context.Context) {
 				return finish, err
 			}
 
-			finish, err := sendRequestWithRetry()
+			// isEmptyFinalResponse 判断本次请求是否以空响应结束（无正文、无思考、
+			// 无工具调用）。非 goal 会话按可重试的运行时异常处理；goal 会话保持
+			// 下方 goalEmptyRetries 的无限退避逻辑。
+			isEmptyFinalResponse := func(finish bool) bool {
+				return finish && strings.TrimSpace(session.Goal) == "" &&
+					!responseStarted && !thinkingFlag &&
+					session.GetState() != state.StateWaitApprove &&
+					session.CurrentAgentID == ""
+			}
 
-			// 重试逻辑：仅在未开始流式响应且非用户取消的错误时重试
-			if err != nil && !responseStarted {
+			finish, err := sendRequestWithRetry()
+			if err == nil && isEmptyFinalResponse(finish) {
+				err = errEmptyResponse
+			}
+
+			// 重试逻辑：未开始流式响应时的错误都重试；流已开始后仅重试
+			// 上游断流/解析不完整/读取响应中断等运行时异常，其余错误立即终止。
+			if err != nil && (!responseStarted || isRetryableRuntimeError(err)) {
 				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 					// 用户主动取消，不重试
 					logger.Info("request canceled by user, skip retry")
@@ -423,7 +468,10 @@ func (p *Object) Start(ctx context.Context) {
 						}
 
 						finish, err = sendRequestWithRetry()
-						if err == nil || responseStarted {
+						if err == nil && isEmptyFinalResponse(finish) {
+							err = errEmptyResponse
+						}
+						if err == nil || (responseStarted && !isRetryableRuntimeError(err)) {
 							break
 						}
 						if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

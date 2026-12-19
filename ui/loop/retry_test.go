@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/cxykevin/alkaid0/provider/request"
 )
 
 func TestRetryBackoff(t *testing.T) {
@@ -54,5 +56,31 @@ func TestIsFatalRetryError(t *testing.T) {
 	}
 	if isFatalRetryError(nil) {
 		t.Fatal("nil error must not be fatal")
+	}
+}
+
+func TestIsRetryableRuntimeError(t *testing.T) {
+	retryable := []error{
+		request.ErrIncompleteToolCalls,
+		errors.New("model declared tool calls but no complete tool call was parsed"),
+		errors.New("API error: Upstream stream interrupted before completion."),
+		errors.New("failed to read response: unexpected EOF"),
+		errors.New("unexpected EOF"),
+	}
+	for _, err := range retryable {
+		if !isRetryableRuntimeError(err) {
+			t.Fatalf("expected retryable: %q", err)
+		}
+	}
+	nonRetryable := []error{
+		nil,
+		errors.New("API error: invalid request schema"),
+		errors.New("callback error: boom"),
+		errors.New("loop count exceeded 10"),
+	}
+	for _, err := range nonRetryable {
+		if isRetryableRuntimeError(err) {
+			t.Fatalf("did not expect retryable: %v", err)
+		}
 	}
 }
